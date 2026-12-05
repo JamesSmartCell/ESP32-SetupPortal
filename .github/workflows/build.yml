@@ -38,9 +38,11 @@ jobs:
           esp_idf_version: ${{ matrix.esp_idf_version }}
           target: esp32c6
           path: examples/idf_basic
+          # Avoid nested single quotes (esp-idf-ci-action wraps in bash -c '...').
+          # Double quotes around SDKCONFIG_DEFAULTS keep ';' inside one CMake value.
           command: >
-            bash -lc 'rm -f sdkconfig sdkconfig.old;
-            idf.py -D SDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" build size'
+            rm -f sdkconfig sdkconfig.old &&
+            idf.py -D SDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" build size
       - name: Capture flash footprint
         working-directory: examples/idf_basic
         run: |
