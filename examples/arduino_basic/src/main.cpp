@@ -22,19 +22,27 @@ void setup()
     }
 
     setup_portal_field_t fields[4];
-    fields[0] = *setup_portal_field_diag_consent();
-    setup_portal_fields_mqtt(&fields[1], true);
+    size_t nfields = 0;
+#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
+    fields[nfields++] = *setup_portal_field_diag_consent();
+#endif
+#if SETUP_PORTAL_ENABLE_MQTT_FIELDS
+    setup_portal_fields_mqtt(&fields[nfields], true);
+    nfields += 3;
+#endif
 
     setup_portal_config_t cfg;
     setup_portal_config_init(&cfg);
     cfg.app_name = "Arduino Basic";
     cfg.device_address = "0xAbcDef0123456789AbcDef0123456789AbcDef01";
     cfg.timeout_ms = SETUP_PORTAL_DEFAULT_TIMEOUT_MS;
-    cfg.fields = fields;
-    cfg.field_count = 4;
+    cfg.fields = nfields ? fields : NULL;
+    cfg.field_count = nfields;
     cfg.restart_on_done = false;
 
-    Serial.println("starting portal");
+    Serial.printf("starting portal (scan=%d mqtt=%d diag=%d dhcp114=%d)\n",
+                  SETUP_PORTAL_ENABLE_WIFI_SCAN, SETUP_PORTAL_ENABLE_MQTT_FIELDS,
+                  SETUP_PORTAL_ENABLE_DIAG_CONSENT, SETUP_PORTAL_DHCP_CAPTIVE_URI);
     portal.run(cfg);
     Serial.println("portal finished");
 }

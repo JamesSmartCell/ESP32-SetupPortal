@@ -1,0 +1,2 @@
+# Pull the library Kconfig so menuconfig / sdkconfig.defaults.* apply in this example.
+rsource "../../../../Kconfig"

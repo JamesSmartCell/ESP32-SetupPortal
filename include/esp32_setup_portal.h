@@ -5,6 +5,10 @@
  *
  * Uses ESP-IDF APIs (esp_wifi, esp_http_server, nvs, esp_timer, esp_random) so the
  * same sources build as an IDF component and as a PlatformIO Arduino library.
+ *
+ * Feature flags: see setup_portal_config.h (Kconfig CONFIG_SETUP_PORTAL_* or -D).
+ * Optional helpers (MQTT / diag consent) are compiled out when their flag is off —
+ * calling them is a compile error. There is no lost-Wi-Fi watchdog.
  */
 
 #include <stdbool.h>
@@ -13,6 +17,7 @@
 
 #include "esp_err.h"
 #include "setup_portal_boot_logic.h"
+#include "setup_portal_config.h"
 #include "setup_portal_storage.h"
 
 #ifdef __cplusplus
@@ -66,17 +71,22 @@ esp_err_t setup_portal_clear_stay(void);
 void setup_portal_clear_boot_count_if_stable(void);
 uint8_t setup_portal_get_boot_count(void);
 
+#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
 /**
  * Built-in diagnostics consent field (opt-out / ticked by default).
- * Label matches the Zigbee gateway product wording.
+ * Absent (compile error if called) when SETUP_PORTAL_ENABLE_DIAG_CONSENT=0.
  */
 const setup_portal_field_t *setup_portal_field_diag_consent(void);
+#endif
 
+#if SETUP_PORTAL_ENABLE_MQTT_FIELDS
 /**
  * Optional MQTT host / user / password fields for gateway-style apps.
  * Pass visible=false when credentials were baked in at build time.
+ * Absent when SETUP_PORTAL_ENABLE_MQTT_FIELDS=0.
  */
 void setup_portal_fields_mqtt(setup_portal_field_t out[3], bool visible);
+#endif
 
 /**
  * Run the SoftAP + captive portal until:

@@ -79,6 +79,7 @@ static setup_portal_rst_kind_t map_reset(void)
     return SETUP_PORTAL_RST_OTHER;
 }
 
+#if SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER
 static void on_stable_timer(void *arg)
 {
     (void)arg;
@@ -87,6 +88,7 @@ static void on_stable_timer(void *arg)
         ESP_LOGI(TAG, "boot_count cleared after %u ms uptime", (unsigned)SETUP_PORTAL_STABLE_MS);
     }
 }
+#endif
 
 esp_err_t setup_portal_boot_begin(void)
 {
@@ -105,6 +107,7 @@ esp_err_t setup_portal_boot_begin(void)
         return err;
     }
 
+#if SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER
     if (!s_stable_timer) {
         const esp_timer_create_args_t args = {
             .callback = &on_stable_timer,
@@ -114,10 +117,12 @@ esp_err_t setup_portal_boot_begin(void)
             (void)esp_timer_start_once(s_stable_timer, (uint64_t)SETUP_PORTAL_STABLE_MS * 1000ULL);
         }
     }
+#endif
 
     s_ready = true;
-    ESP_LOGI(TAG, "boot_count=%u stay=%u reason=%d force=%d", (unsigned)s_state.boot_count,
-             (unsigned)s_state.stay_portal, (int)s_state.reason, open ? 1 : 0);
+    ESP_LOGI(TAG, "boot_count=%u stay=%u reason=%d force=%d power_cycle=%d",
+             (unsigned)s_state.boot_count, (unsigned)s_state.stay_portal, (int)s_state.reason,
+             open ? 1 : 0, SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER);
     return ESP_OK;
 }
 

@@ -19,6 +19,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "setup_portal_config.h"
 #include "setup_portal_timeout.h"
 #include "setup_portal_util.h"
 
@@ -54,14 +55,17 @@ typedef struct {
     volatile bool done;
     volatile bool exit_ok;
     volatile int ap_clients;
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
     SemaphoreHandle_t scan_mu;
     char scan_json[2048];
     bool scan_ready;
+#endif
     char ap_ssid[33];
 } portal_runtime_t;
 
 static portal_runtime_t *s_rt;
 
+#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
 static const setup_portal_field_t s_diag_field = {
     .id = "diag",
     .label = "Send anonymous diagnostics - used for finding hidden ZigBee settings on "
@@ -76,7 +80,9 @@ const setup_portal_field_t *setup_portal_field_diag_consent(void)
 {
     return &s_diag_field;
 }
+#endif
 
+#if SETUP_PORTAL_ENABLE_MQTT_FIELDS
 void setup_portal_fields_mqtt(setup_portal_field_t out[3], bool visible)
 {
     if (!out) {
@@ -102,6 +108,7 @@ void setup_portal_fields_mqtt(setup_portal_field_t out[3], bool visible)
         .visible = visible,
     };
 }
+#endif
 
 void setup_portal_config_init(setup_portal_config_t *cfg)
 {
@@ -137,6 +144,7 @@ static void build_ap_ssid(char *out, size_t out_sz, const char *prefix)
              mac[4] ^ (uint8_t)(r >> 8), mac[5]);
 }
 
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
 static void json_escape_ssid(char *dst, size_t dst_sz, const char *src)
 {
     setup_portal_json_escape(dst, dst_sz, src);
@@ -264,6 +272,7 @@ static esp_err_t get_scan(httpd_req_t *req)
     httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
+#endif /* SETUP_PORTAL_ENABLE_WIFI_SCAN */
 
 static int append(char *buf, size_t buf_sz, int *used, const char *fmt, ...)
 {
@@ -340,6 +349,7 @@ static esp_err_t send_form(httpd_req_t *req)
         append(page, PAGE_BUF, &used, "<p class=sub>Connect to Wi-Fi</p>");
     }
 
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
     append(page, PAGE_BUF, &used,
            "<form id=f method=post action=/done>"
            "<h2>Wi-Fi</h2>"
@@ -350,6 +360,16 @@ static esp_err_t send_form(httpd_req_t *req)
            "<label>Wi-Fi password</label>"
            "<input id=wpass name=wpass type=password value=\"\" placeholder=\"%s\" autocomplete=new-password>",
            ssid_esc, has_wpass ? "saved — leave blank to keep" : "");
+#else
+    append(page, PAGE_BUF, &used,
+           "<form id=f method=post action=/done>"
+           "<h2>Wi-Fi</h2>"
+           "<label>SSID</label>"
+           "<input id=ssid name=ssid value=\"%s\" autocomplete=off required>"
+           "<label>Wi-Fi password</label>"
+           "<input id=wpass name=wpass type=password value=\"\" placeholder=\"%s\" autocomplete=new-password>",
+           ssid_esc, has_wpass ? "saved — leave blank to keep" : "");
+#endif
 
     if (rt->cfg.fields && rt->cfg.field_count) {
         bool any = false;
@@ -411,6 +431,7 @@ static esp_err_t send_form(httpd_req_t *req)
         }
     }
 
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
     append(page, PAGE_BUF, &used,
            "<button class=primary type=submit>Done</button></form>"
            "<p class=hint>Portal: http://" SETUP_AP_IP "</p>"
@@ -431,6 +452,12 @@ static esp_err_t send_form(httpd_req_t *req)
            "document.getElementById('wpass').value='';}};"
            "pollScan();setInterval(pollScan,3000);"
            "</script></body></html>");
+#else
+    append(page, PAGE_BUF, &used,
+           "<button class=primary type=submit>Done</button></form>"
+           "<p class=hint>Portal: http://" SETUP_AP_IP "</p>"
+           "</div></body></html>");
+#endif
 
     httpd_resp_set_type(req, "text/html");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -558,15 +585,24 @@ static esp_err_t post_done(httpd_req_t *req)
 
 static void dhcp_set_captiveportal_url(void)
 {
-    /* Captive behaviour relies on DNS→192.168.4.1 plus HTTP probe handlers.
-     * DHCP option 114 (CAPTIVEPORTAL_URI) is optional and not present in every
-     * Arduino-ESP32 3.x header set, so we do not call esp_netif_dhcps_option. */
-    (void)s_captive_uri;
+    /* DNS→192.168.4.1 + HTTP captive probes are always on.
+     * Optional DHCP option 114 (RFC 8910) when SETUP_PORTAL_DHCP_CAPTIVE_URI_IMPL. */
     esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (!netif) {
         return;
     }
     (void)esp_netif_dhcps_stop(netif);
+#if SETUP_PORTAL_DHCP_CAPTIVE_URI_IMPL
+    esp_err_t err = esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI,
+                                           (void *)s_captive_uri, strlen(s_captive_uri));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "DHCP captive portal URI option failed: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "DHCP option 114 captive URI set");
+    }
+#else
+    (void)s_captive_uri;
+#endif
     (void)esp_netif_dhcps_start(netif);
 }
 
@@ -738,8 +774,10 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
     }
 
     s_rt = rt;
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
     rt->scan_mu = xSemaphoreCreateMutex();
     snprintf(rt->scan_json, sizeof(rt->scan_json), "{\"scanning\":true,\"networks\":[]}");
+#endif
     setup_portal_timeout_init(&rt->timeout, rt->cfg.timeout_ms, now_ms());
 
     build_ap_ssid(rt->ap_ssid, sizeof(rt->ap_ssid), rt->cfg.ap_ssid_prefix);
@@ -798,7 +836,9 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
 
     const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = get_root},
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
         {.uri = "/scan", .method = HTTP_GET, .handler = get_scan},
+#endif
         {.uri = "/done", .method = HTTP_POST, .handler = post_done},
         {.uri = "/.well-known/captive-portal", .method = HTTP_GET, .handler = get_captive_api},
         {.uri = "/generate_204", .method = HTTP_GET, .handler = get_captive_probe},
@@ -822,7 +862,9 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
     ESP_ERROR_CHECK(esp_wifi_start());
     harden_ap_protocol();
 
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
     (void)xTaskCreate(scan_task, "wifi_scan", 4096, rt, 3, NULL);
+#endif
 
     while (!rt->done) {
         if (setup_portal_timeout_tick(&rt->timeout, now_ms(), ap_has_clients())) {
@@ -849,9 +891,11 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
 
     bool restart = rt->cfg.restart_on_done && rt->exit_ok;
     s_rt = NULL;
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
     if (rt->scan_mu) {
         vSemaphoreDelete(rt->scan_mu);
     }
+#endif
     free(rt);
 
     if (restart) {

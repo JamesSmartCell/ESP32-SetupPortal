@@ -16,48 +16,63 @@ jobs:
 
   idf-esp32c6:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            esp_idf_version: v5.3.2
+            sdkconfig_defaults: sdkconfig.defaults
+          - name: minimal
+            esp_idf_version: v5.3.2
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.minimal
+          # ESP_NETIF_CAPTIVEPORTAL_URI (option 114) needs ESP-IDF >= 5.4
+          - name: dhcp114
+            esp_idf_version: v5.4.1
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.dhcp114
     steps:
       - uses: actions/checkout@v4
-      - name: ESP-IDF build + size (esp32c6)
+      - name: ESP-IDF build + size (esp32c6 / ${{ matrix.name }})
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.3.2
+          esp_idf_version: ${{ matrix.esp_idf_version }}
           target: esp32c6
           path: examples/idf_basic
-          command: idf.py build size
+          command: >
+            bash -lc 'rm -f sdkconfig sdkconfig.old;
+            idf.py -D SDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" build size'
       - name: Capture flash footprint
         working-directory: examples/idf_basic
         run: |
           {
-            echo "### ESP-IDF esp32c6"
+            echo "### ESP-IDF esp32c6 (${{ matrix.name }})"
             echo
             echo '```'
-            ls -la build/*.bin 2>/dev/null || true
-            if [ -f build/setup_portal_idf_basic.map ]; then
-              # idf_size may not be on PATH outside the action container env;
-              # parse the project description JSON instead when present.
-              python3 - <<'PY'
-import json, os
-p = "build/project_description.json"
-if os.path.exists(p):
-    d = json.load(open(p))
-    app = d.get("app_elf", "")
-    print("app_elf:", app)
-for name in ("setup_portal_idf_basic.bin", "bootloader/bootloader.bin", "partition_table/partition-table.bin"):
-    path = os.path.join("build", name)
-    if os.path.exists(path):
-        print(f"{name}: {os.path.getsize(path)} bytes")
-PY
-            fi
+            python3 - <<'PY'
+          import os
+          for name in ("setup_portal_idf_basic.bin", "bootloader/bootloader.bin", "partition_table/partition-table.bin"):
+              path = os.path.join("build", name)
+              if os.path.exists(path):
+                  print(f"{name}: {os.path.getsize(path)} bytes")
+          PY
+            ls -la build/setup_portal_idf_basic.bin 2>/dev/null || true
             echo '```'
-          } | tee ../../idf_size.txt >> "$GITHUB_STEP_SUMMARY"
+          } | tee "../../idf_size_${{ matrix.name }}.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: idf-esp32c6-size
-          path: idf_size.txt
+          name: idf-esp32c6-${{ matrix.name }}-size
+          path: idf_size_${{ matrix.name }}.txt
 
   arduino-esp32dev:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            env: esp32dev
+          - name: minimal
+            env: esp32dev_minimal
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -65,21 +80,21 @@ PY
           python-version: "3.11"
       - name: Install PlatformIO
         run: pip install -U platformio
-      - name: Build Arduino example (esp32dev)
+      - name: Build Arduino example (${{ matrix.name }})
         working-directory: examples/arduino_basic
-        run: pio run -e esp32dev
+        run: pio run -e ${{ matrix.env }}
       - name: Report flash size
         working-directory: examples/arduino_basic
         run: |
           {
-            echo "### PlatformIO esp32dev (Arduino-ESP32 3.x)"
+            echo "### PlatformIO ${{ matrix.env }}"
             echo
             echo '```'
-            pio run -e esp32dev -t size
-            find .pio/build/esp32dev -name 'firmware.bin' -exec ls -la {} \;
+            pio run -e ${{ matrix.env }} -t size
+            find .pio/build/${{ matrix.env }} -name 'firmware.bin' -exec ls -la {} \;
             echo '```'
-          } | tee ../../arduino_size.txt >> "$GITHUB_STEP_SUMMARY"
+          } | tee "../../arduino_size_${{ matrix.name }}.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: arduino-esp32dev-size
-          path: arduino_size.txt
+          name: arduino-esp32dev-${{ matrix.name }}-size
+          path: arduino_size_${{ matrix.name }}.txt

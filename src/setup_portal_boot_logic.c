@@ -1,4 +1,5 @@
 #include "setup_portal_boot_logic.h"
+#include "setup_portal_config.h"
 
 bool setup_portal_boot_logic_on_boot(setup_portal_boot_state_t *st, setup_portal_rst_kind_t rst)
 {
@@ -10,6 +11,10 @@ bool setup_portal_boot_logic_on_boot(setup_portal_boot_state_t *st, setup_portal
         return true;
     }
 
+#if !SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER
+    (void)rst;
+    return false;
+#else
     if (rst != SETUP_PORTAL_RST_POWER_ON) {
         return false;
     }
@@ -26,6 +31,7 @@ bool setup_portal_boot_logic_on_boot(setup_portal_boot_state_t *st, setup_portal
         return true;
     }
     return false;
+#endif
 }
 
 bool setup_portal_boot_logic_stable(setup_portal_boot_state_t *st, uint32_t uptime_ms)
