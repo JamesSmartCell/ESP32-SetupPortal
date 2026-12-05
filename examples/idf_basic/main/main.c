@@ -1,0 +1,35 @@
+#include <stdio.h>
+
+#include "esp32_setup_portal.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "idf_basic";
+
+void app_main(void)
+{
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(setup_portal_boot_begin());
+
+    if (!setup_portal_should_open()) {
+        ESP_LOGI(TAG, "No portal request — demo forces portal once");
+        ESP_ERROR_CHECK(setup_portal_request_next_boot(SETUP_PORTAL_REASON_REVOKE));
+    }
+
+    setup_portal_field_t fields[4];
+    fields[0] = *setup_portal_field_diag_consent();
+    setup_portal_fields_mqtt(&fields[1], true); /* show MQTT; set false if baked in */
+
+    setup_portal_config_t cfg;
+    setup_portal_config_init(&cfg);
+    cfg.app_name = "IDF Basic";
+    cfg.device_address = "0xAbcDef0123456789AbcDef0123456789AbcDef01";
+    cfg.timeout_ms = SETUP_PORTAL_DEFAULT_TIMEOUT_MS;
+    cfg.fields = fields;
+    cfg.field_count = 4;
+    cfg.restart_on_done = false; /* demo: return instead of reboot */
+
+    ESP_LOGI(TAG, "Starting setup portal");
+    ESP_ERROR_CHECK(setup_portal_run(&cfg));
+    ESP_LOGI(TAG, "Portal finished");
+}

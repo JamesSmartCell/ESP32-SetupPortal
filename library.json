@@ -1,0 +1,38 @@
+{
+  "name": "ESP32-SetupPortal",
+  "version": "0.1.0",
+  "description": "Light SoftAP captive setup portal for ESP32 projects (Arduino-ESP32 3.x / ESP-IDF 5.x)",
+  "keywords": ["esp32", "wifi", "captive-portal", "setup", "softap", "nvs"],
+  "authors": [
+    {
+      "name": "James Brown",
+      "url": "https://github.com/JamesSmartCell"
+    }
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JamesSmartCell/ESP32-SetupPortal.git"
+  },
+  "frameworks": ["arduino", "espidf"],
+  "platforms": ["espressif32"],
+  "headers": ["esp32_setup_portal.h", "esp32_setup_portal.hpp"],
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src",
+    "flags": [
+      "-I include"
+    ]
+  },
+  "export": {
+    "include": [
+      "include/*",
+      "src/*",
+      "CMakeLists.txt",
+      "idf_component.yml",
+      "library.json",
+      "LICENSE",
+      "README.md"
+    ]
+  }
+}
