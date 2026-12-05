@@ -1,0 +1,102 @@
+name: Build examples
+
+on:
+  push:
+    branches: [main, "cursor/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host unit tests
+        run: make -C test/host test
+
+  idf-esp32c6:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            esp_idf_version: v5.3.2
+            sdkconfig_defaults: sdkconfig.defaults
+          - name: minimal
+            esp_idf_version: v5.3.2
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.minimal
+          # ESP_NETIF_CAPTIVEPORTAL_URI (option 114) needs ESP-IDF >= 5.4
+          - name: dhcp114
+            esp_idf_version: v5.4.1
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.dhcp114
+    steps:
+      - uses: actions/checkout@v4
+      - name: ESP-IDF build + size (esp32c6 / ${{ matrix.name }})
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ matrix.esp_idf_version }}
+          target: esp32c6
+          path: examples/idf_basic
+          # Avoid nested single quotes (esp-idf-ci-action wraps in bash -c '...').
+          # Double quotes around SDKCONFIG_DEFAULTS keep ';' inside one CMake value.
+          command: >
+            rm -f sdkconfig sdkconfig.old &&
+            idf.py -D SDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" build size
+      - name: Capture flash footprint
+        working-directory: examples/idf_basic
+        run: |
+          {
+            echo "### ESP-IDF esp32c6 (${{ matrix.name }})"
+            echo
+            echo '```'
+            python3 - <<'PY'
+          import os
+          for name in ("setup_portal_idf_basic.bin", "bootloader/bootloader.bin", "partition_table/partition-table.bin"):
+              path = os.path.join("build", name)
+              if os.path.exists(path):
+                  print(f"{name}: {os.path.getsize(path)} bytes")
+          PY
+            ls -la build/setup_portal_idf_basic.bin 2>/dev/null || true
+            echo '```'
+          } | tee "../../idf_size_${{ matrix.name }}.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: idf-esp32c6-${{ matrix.name }}-size
+          path: idf_size_${{ matrix.name }}.txt
+
+  arduino-esp32dev:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            env: esp32dev
+          - name: minimal
+            env: esp32dev_minimal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PlatformIO
+        run: pip install -U platformio
+      - name: Build Arduino example (${{ matrix.name }})
+        working-directory: examples/arduino_basic
+        run: pio run -e ${{ matrix.env }}
+      - name: Report flash size
+        working-directory: examples/arduino_basic
+        run: |
+          {
+            echo "### PlatformIO ${{ matrix.env }}"
+            echo
+            echo '```'
+            pio run -e ${{ matrix.env }} -t size
+            find .pio/build/${{ matrix.env }} -name 'firmware.bin' -exec ls -la {} \;
+            echo '```'
+          } | tee "../../arduino_size_${{ matrix.name }}.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arduino-esp32dev-${{ matrix.name }}-size
+          path: arduino_size_${{ matrix.name }}.txt
