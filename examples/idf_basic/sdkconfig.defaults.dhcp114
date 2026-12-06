@@ -1,0 +1,3 @@
+# Enable DHCP option 114 captive-portal URI (RFC 8910).
+# Requires ESP-IDF >= 5.4 (ESP_NETIF_CAPTIVEPORTAL_URI). CI builds this overlay with v5.4.1.
+CONFIG_SETUP_PORTAL_DHCP_CAPTIVE_URI=y

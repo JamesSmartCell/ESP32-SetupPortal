@@ -47,7 +47,9 @@ cmake-build-*/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
+# Ignore CMake-generated Makefiles, keep hand-written ones under test/
 Makefile
+!test/**/Makefile
 install_manifest.txt
 compile_commands.json
 
@@ -66,3 +68,19 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# PlatformIO / ESP-IDF
+.pio/
+.vscode/.browse.c_cpp.db*
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+examples/**/build/
+test/host/test_portal_logic
+*.bin
+!**/partitions*.csv
+idf_size.txt
+arduino_size.txt
+size_report.txt
+

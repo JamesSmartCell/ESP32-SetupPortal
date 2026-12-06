@@ -1,0 +1,103 @@
+#pragma once
+
+/**
+ * ESP32-SetupPortal — SoftAP captive setup portal (ESP-IDF 5.x / Arduino-ESP32 3.x).
+ *
+ * Uses ESP-IDF APIs (esp_wifi, esp_http_server, nvs, esp_timer, esp_random) so the
+ * same sources build as an IDF component and as a PlatformIO Arduino library.
+ *
+ * Feature flags: see setup_portal_config.h (Kconfig CONFIG_SETUP_PORTAL_* or -D).
+ * Optional helpers (MQTT / diag consent) are compiled out when their flag is off —
+ * calling them is a compile error. There is no lost-Wi-Fi watchdog.
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "setup_portal_boot_logic.h"
+#include "setup_portal_config.h"
+#include "setup_portal_storage.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SETUP_PORTAL_DEFAULT_TIMEOUT_MS (5u * 60u * 1000u)
+#define SETUP_PORTAL_DEFAULT_AP_PREFIX  "ESP32-Setup"
+#define SETUP_PORTAL_MAX_FIELDS         12
+#define SETUP_PORTAL_FIELD_ID_MAX       24
+#define SETUP_PORTAL_FIELD_LABEL_MAX    160
+#define SETUP_PORTAL_VALUE_MAX          64
+
+typedef enum {
+    SETUP_PORTAL_FIELD_TEXT = 0,
+    SETUP_PORTAL_FIELD_PASSWORD = 1,
+    SETUP_PORTAL_FIELD_CHECKBOX = 2,
+} setup_portal_field_type_t;
+
+typedef struct {
+    const char *id;    /* form name / storage key, e.g. "diag", "mhost" */
+    const char *label; /* UI label (HTML-escaped when rendered) */
+    setup_portal_field_type_t type;
+    bool visible;          /* false = omit from page (e.g. MQTT set at build time) */
+    bool default_checked;  /* checkbox default when unset in storage */
+    const char *placeholder;
+} setup_portal_field_t;
+
+typedef struct {
+    const char *ap_ssid_prefix;   /* default SETUP_PORTAL_DEFAULT_AP_PREFIX */
+    const char *ap_password;      /* NULL/"" = open AP */
+    const char *app_name;         /* page title */
+    const char *device_address;   /* optional 0x… shown on page */
+    uint32_t timeout_ms;          /* default 5 min; 0 = no timeout (revoke) */
+    setup_portal_storage_t *storage; /* NULL = default NVS */
+    const setup_portal_field_t *fields;
+    size_t field_count;
+    bool restart_on_done;         /* default true */
+} setup_portal_config_t;
+
+/** Fill cfg with library defaults (5 min timeout, default NVS, open AP). */
+void setup_portal_config_init(setup_portal_config_t *cfg);
+
+/* ---- Boot / revoke (NVS namespace "setup_boot") ---- */
+
+esp_err_t setup_portal_boot_begin(void);
+bool setup_portal_should_open(void);
+setup_portal_reason_t setup_portal_get_reason(void);
+esp_err_t setup_portal_request_next_boot(setup_portal_reason_t reason);
+esp_err_t setup_portal_clear_stay(void);
+void setup_portal_clear_boot_count_if_stable(void);
+uint8_t setup_portal_get_boot_count(void);
+
+#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
+/**
+ * Built-in diagnostics consent field (opt-out / ticked by default).
+ * Absent (compile error if called) when SETUP_PORTAL_ENABLE_DIAG_CONSENT=0.
+ */
+const setup_portal_field_t *setup_portal_field_diag_consent(void);
+#endif
+
+#if SETUP_PORTAL_ENABLE_MQTT_FIELDS
+/**
+ * Optional MQTT host / user / password fields for gateway-style apps.
+ * Pass visible=false when credentials were baked in at build time.
+ * Absent when SETUP_PORTAL_ENABLE_MQTT_FIELDS=0.
+ */
+void setup_portal_fields_mqtt(setup_portal_field_t out[3], bool visible);
+#endif
+
+/**
+ * Run the SoftAP + captive portal until:
+ * - user presses Done (credentials saved), or
+ * - idle timeout expires AND saved Wi-Fi obtains an IP (then stay flag cleared).
+ *
+ * On timeout without a working saved network the portal stays open (re-arms).
+ * Blocking. Returns ESP_OK when the portal session should end.
+ */
+esp_err_t setup_portal_run(const setup_portal_config_t *cfg);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,49 @@
+menu "ESP32-SetupPortal"
+
+    config SETUP_PORTAL_KCONFIG
+        bool
+        default y
+        help
+            Internal marker that this component's Kconfig was loaded.
+            Used by setup_portal_config.h so Arduino sdkconfig.h alone
+            does not force optional features off.
+
+    config SETUP_PORTAL_DHCP_CAPTIVE_URI
+        bool "DHCP option 114 captive-portal URI (RFC 8910)"
+        default n
+        help
+            Advertise http://192.168.4.1 via DHCP option 114 (ESP-IDF
+            esp_netif DHCPS, requires ESP-IDF >= 5.4). Default off. DNS
+            hijack + HTTP captive probes stay enabled either way. On
+            Arduino cores that lack ESP_NETIF_CAPTIVEPORTAL_URI the call
+            is compiled out.
+
+    config SETUP_PORTAL_ENABLE_MQTT_FIELDS
+        bool "Built-in MQTT form field helpers"
+        default y
+        help
+            Compile setup_portal_fields_mqtt() (host/user/password).
+            Disable to shrink flash when MQTT is unused or baked in at build.
+
+    config SETUP_PORTAL_ENABLE_DIAG_CONSENT
+        bool "Built-in diagnostics consent checkbox helper"
+        default y
+        help
+            Compile setup_portal_field_diag_consent().
+
+    config SETUP_PORTAL_ENABLE_WIFI_SCAN
+        bool "SoftAP Wi-Fi network scan list"
+        default y
+        help
+            Background scan + /scan JSON + network dropdown. Manual SSID
+            entry remains available when this is disabled.
+
+    config SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER
+        bool "Triple power-cycle portal trigger"
+        default y
+        help
+            Count POWERON/EXT resets in NVS and open the portal after 3
+            quick cycles. Revoke via setup_portal_request_next_boot() still
+            works when this is disabled. There is no lost-Wi-Fi watchdog.
+
+endmenu
