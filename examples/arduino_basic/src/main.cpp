@@ -39,12 +39,29 @@ void setup()
     cfg.fields = nfields ? fields : NULL;
     cfg.field_count = nfields;
     cfg.restart_on_done = false;
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    /* Web3E WifiStore-compatible backend: EEPROM 33..827 (KeyID 0-32 untouched).
+     * Use setup_portal_storage_nvs_get() instead on devices without Web3E. */
+    cfg.storage = setup_portal_storage_web3e_eeprom_get();
+    cfg.subtitle = "Offline Wi-Fi reconfiguration (KeyID preserved)";
+#endif
 
-    Serial.printf("starting portal (scan=%d mqtt=%d diag=%d dhcp114=%d)\n",
+    Serial.printf("starting portal (scan=%d mqtt=%d diag=%d dhcp114=%d multi=%d)\n",
                   SETUP_PORTAL_ENABLE_WIFI_SCAN, SETUP_PORTAL_ENABLE_MQTT_FIELDS,
-                  SETUP_PORTAL_ENABLE_DIAG_CONSENT, SETUP_PORTAL_DHCP_CAPTIVE_URI);
+                  SETUP_PORTAL_ENABLE_DIAG_CONSENT, SETUP_PORTAL_DHCP_CAPTIVE_URI,
+                  SETUP_PORTAL_ENABLE_MULTI_NETWORK);
     portal.run(cfg);
     Serial.println("portal finished");
+
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    /* Read the list back (SSIDs only — never print passwords). */
+    setup_portal_wifi_cred_t nets[SETUP_PORTAL_MAX_NETWORKS];
+    int n = portal.networks(nets, SETUP_PORTAL_MAX_NETWORKS, cfg.storage);
+    for (int i = 0; i < n; ++i) {
+        Serial.printf("saved network %d: %s\n", i + 1, nets[i].ssid);
+    }
+    memset(nets, 0, sizeof(nets));
+#endif
 }
 
 void loop()

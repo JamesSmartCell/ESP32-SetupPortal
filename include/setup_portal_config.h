@@ -73,6 +73,15 @@
 #  endif
 #endif
 
+/* ---- Multi-network picker (Web3E 1.48 WifiStore-compatible). Default OFF. ---- */
+#ifndef SETUP_PORTAL_ENABLE_MULTI_NETWORK
+#  ifdef CONFIG_SETUP_PORTAL_ENABLE_MULTI_NETWORK
+#    define SETUP_PORTAL_ENABLE_MULTI_NETWORK 1
+#  else
+#    define SETUP_PORTAL_ENABLE_MULTI_NETWORK 0
+#  endif
+#endif
+
 /*
  * Resolve whether DHCP option 114 can be compiled on this toolchain.
  * Named ESP_NETIF_CAPTIVEPORTAL_URI exists from ESP-IDF 5.4+.

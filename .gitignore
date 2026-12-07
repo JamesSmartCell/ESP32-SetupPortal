@@ -84,3 +84,4 @@ idf_size.txt
 arduino_size.txt
 size_report.txt
 
+test/host/test_wifistore

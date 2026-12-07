@@ -59,6 +59,8 @@ typedef struct {
     SemaphoreHandle_t scan_mu;
     char scan_json[2048];
     bool scan_ready;
+    volatile bool scan_request; /* multi page "Refresh Networks" */
+    volatile bool scan_task_running;
 #endif
     char ap_ssid[33];
 } portal_runtime_t;
@@ -242,14 +244,34 @@ static void scan_task(void *arg)
             .show_hidden = false,
             .scan_type = WIFI_SCAN_TYPE_ACTIVE,
         };
+        rt->scan_request = false;
         if (esp_wifi_scan_start(&cfg, true) == ESP_OK) {
             if (rt->scan_mu && xSemaphoreTake(rt->scan_mu, pdMS_TO_TICKS(2000)) == pdTRUE) {
                 rebuild_scan_json(rt);
                 xSemaphoreGive(rt->scan_mu);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(12000));
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+        else if (rt->scan_mu && xSemaphoreTake(rt->scan_mu, pdMS_TO_TICKS(2000)) == pdTRUE) {
+            /* Report "not scanning" with whatever list we had (Web3E: scan failed). */
+            if (!rt->scan_ready) {
+                snprintf(rt->scan_json, sizeof(rt->scan_json), "{\"scanning\":false,\"networks\":[]}");
+            }
+            rt->scan_ready = true;
+            xSemaphoreGive(rt->scan_mu);
+        }
+        /* Web3E picker: one scan at start, then only on Refresh (rescanning hops
+         * the SoftAP channel and disturbs the phone). */
+        while (rt && !rt->done && !rt->scan_request) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+#else
+        for (int i = 0; i < 60 && rt && !rt->done; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(200)); /* 12 s between scans, exits promptly on Done */
+        }
+#endif
     }
+    rt->scan_task_running = false; /* run() waits for this before freeing rt */
     vTaskDelete(NULL);
 }
 
@@ -294,6 +316,70 @@ static int append(char *buf, size_t buf_sz, int *used, const char *fmt, ...)
     return n;
 }
 
+static void render_fields(portal_runtime_t *rt, char *page, size_t buf_sz, int *used)
+{
+    if (rt->cfg.fields && rt->cfg.field_count) {
+        bool any = false;
+        for (size_t i = 0; i < rt->cfg.field_count; ++i) {
+            if (rt->cfg.fields[i].visible && rt->cfg.fields[i].id) {
+                any = true;
+                break;
+            }
+        }
+        if (any) {
+            append(page, buf_sz, used, "<h2>Options</h2>");
+        }
+        for (size_t i = 0; i < rt->cfg.field_count; ++i) {
+            const setup_portal_field_t *f = &rt->cfg.fields[i];
+            if (!f->visible || !f->id) {
+                continue;
+            }
+            char id_esc[48], label_esc[200];
+            setup_portal_html_escape(id_esc, sizeof(id_esc), f->id);
+            setup_portal_html_escape(label_esc, sizeof(label_esc), f->label ? f->label : f->id);
+
+            if (f->type == SETUP_PORTAL_FIELD_CHECKBOX) {
+                bool checked = f->default_checked;
+                if (rt->storage->load_bool) {
+                    (void)rt->storage->load_bool(rt->storage->ctx, f->id, &checked, f->default_checked);
+                }
+                append(page, buf_sz, used,
+                       "<label class=check><input type=checkbox name=\"%s\" value=1%s>"
+                       "<span>%s</span></label>",
+                       id_esc, checked ? " checked" : "", label_esc);
+            } else if (f->type == SETUP_PORTAL_FIELD_PASSWORD) {
+                bool has = false;
+                char cur[SETUP_PORTAL_VALUE_MAX + 1] = {0};
+                if (rt->storage->load_field) {
+                    (void)rt->storage->load_field(rt->storage->ctx, f->id, cur, sizeof(cur), &has);
+                }
+                memset(cur, 0, sizeof(cur));
+                append(page, buf_sz, used,
+                       "<label>%s</label>"
+                       "<input name=\"%s\" type=password value=\"\" placeholder=\"%s\" "
+                       "autocomplete=new-password>",
+                       label_esc, id_esc, has ? "saved — leave blank to keep" : (f->placeholder ? f->placeholder : ""));
+            } else {
+                char cur[SETUP_PORTAL_VALUE_MAX + 1] = {0};
+                bool has = false;
+                if (rt->storage->load_field) {
+                    (void)rt->storage->load_field(rt->storage->ctx, f->id, cur, sizeof(cur), &has);
+                }
+                char val_esc[160];
+                setup_portal_html_escape(val_esc, sizeof(val_esc), cur);
+                const char *ph = f->placeholder ? f->placeholder : "";
+                char ph_esc[96];
+                setup_portal_html_escape(ph_esc, sizeof(ph_esc), ph);
+                append(page, buf_sz, used,
+                       "<label>%s</label>"
+                       "<input name=\"%s\" value=\"%s\" placeholder=\"%s\" autocomplete=off>",
+                       label_esc, id_esc, val_esc, ph_esc);
+            }
+        }
+    }
+}
+
+#if !SETUP_PORTAL_ENABLE_MULTI_NETWORK
 static esp_err_t send_form(httpd_req_t *req)
 {
     portal_runtime_t *rt = s_rt;
@@ -371,65 +457,7 @@ static esp_err_t send_form(httpd_req_t *req)
            ssid_esc, has_wpass ? "saved — leave blank to keep" : "");
 #endif
 
-    if (rt->cfg.fields && rt->cfg.field_count) {
-        bool any = false;
-        for (size_t i = 0; i < rt->cfg.field_count; ++i) {
-            if (rt->cfg.fields[i].visible && rt->cfg.fields[i].id) {
-                any = true;
-                break;
-            }
-        }
-        if (any) {
-            append(page, PAGE_BUF, &used, "<h2>Options</h2>");
-        }
-        for (size_t i = 0; i < rt->cfg.field_count; ++i) {
-            const setup_portal_field_t *f = &rt->cfg.fields[i];
-            if (!f->visible || !f->id) {
-                continue;
-            }
-            char id_esc[48], label_esc[200];
-            setup_portal_html_escape(id_esc, sizeof(id_esc), f->id);
-            setup_portal_html_escape(label_esc, sizeof(label_esc), f->label ? f->label : f->id);
-
-            if (f->type == SETUP_PORTAL_FIELD_CHECKBOX) {
-                bool checked = f->default_checked;
-                if (rt->storage->load_bool) {
-                    (void)rt->storage->load_bool(rt->storage->ctx, f->id, &checked, f->default_checked);
-                }
-                append(page, PAGE_BUF, &used,
-                       "<label class=check><input type=checkbox name=\"%s\" value=1%s>"
-                       "<span>%s</span></label>",
-                       id_esc, checked ? " checked" : "", label_esc);
-            } else if (f->type == SETUP_PORTAL_FIELD_PASSWORD) {
-                bool has = false;
-                char cur[SETUP_PORTAL_VALUE_MAX + 1] = {0};
-                if (rt->storage->load_field) {
-                    (void)rt->storage->load_field(rt->storage->ctx, f->id, cur, sizeof(cur), &has);
-                }
-                memset(cur, 0, sizeof(cur));
-                append(page, PAGE_BUF, &used,
-                       "<label>%s</label>"
-                       "<input name=\"%s\" type=password value=\"\" placeholder=\"%s\" "
-                       "autocomplete=new-password>",
-                       label_esc, id_esc, has ? "saved — leave blank to keep" : (f->placeholder ? f->placeholder : ""));
-            } else {
-                char cur[SETUP_PORTAL_VALUE_MAX + 1] = {0};
-                bool has = false;
-                if (rt->storage->load_field) {
-                    (void)rt->storage->load_field(rt->storage->ctx, f->id, cur, sizeof(cur), &has);
-                }
-                char val_esc[160];
-                setup_portal_html_escape(val_esc, sizeof(val_esc), cur);
-                const char *ph = f->placeholder ? f->placeholder : "";
-                char ph_esc[96];
-                setup_portal_html_escape(ph_esc, sizeof(ph_esc), ph);
-                append(page, PAGE_BUF, &used,
-                       "<label>%s</label>"
-                       "<input name=\"%s\" value=\"%s\" placeholder=\"%s\" autocomplete=off>",
-                       label_esc, id_esc, val_esc, ph_esc);
-            }
-        }
-    }
+    render_fields(rt, page, PAGE_BUF, &used);
 
 #if SETUP_PORTAL_ENABLE_WIFI_SCAN
     append(page, PAGE_BUF, &used,
@@ -466,15 +494,467 @@ static esp_err_t send_form(httpd_req_t *req)
     free(page);
     return ESP_OK;
 }
+#endif /* !SETUP_PORTAL_ENABLE_MULTI_NETWORK */
+
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+/* ---------------------------------------------------------------------------
+ * Multi-network picker — same abilities as the Web3E 1.48 CaptivePortal page
+ * (src/portal/CaptivePortal.cpp handleRoot/handleScan/handleRefresh/handleSave/
+ * handleList/handleRemove/handleDone). Saved entries render SSID only; no
+ * password (or its length) ever leaves the device. SSIDs are HTML-escaped
+ * server side and inserted with textContent client side.
+ * ------------------------------------------------------------------------- */
+
+static const char s_multi_css[] =
+    "<style>"
+    "body{font-family:Arial,sans-serif;margin:20px;background:#f5f5f5}"
+    ".container{max-width:600px;margin:0 auto;background:#fff;padding:20px;border-radius:8px;"
+    "box-shadow:0 2px 4px rgba(0,0,0,.1)}"
+    "h1{color:#333;margin-top:0;margin-bottom:5px}"
+    ".subtitle{color:#666;font-size:14px;margin-top:0;margin-bottom:20px}"
+    "h2{color:#666;font-size:18px;margin-top:30px;border-bottom:2px solid #ddd;padding-bottom:5px}"
+    "button{background:#007bff;color:#fff;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;"
+    "font-size:14px;margin:5px}"
+    "button:hover{background:#0056b3}button.danger{background:#dc3545}button.success{background:#28a745}"
+    "input,select{width:100%;padding:10px;margin:5px 0;border:1px solid #ddd;border-radius:4px;"
+    "box-sizing:border-box}"
+    ".pwd-wrapper{position:relative;display:block;margin-bottom:10px}"
+    ".pwd-wrapper input{width:100%;padding-right:60px}"
+    ".pwd-toggle{position:absolute;right:5px;top:50%;transform:translateY(-50%);background:#6c757d;"
+    "color:#fff;border:none;padding:5px 10px;border-radius:3px;cursor:pointer;font-size:12px;margin:0}"
+    "label{display:block;margin-top:10px;color:#555;font-weight:bold}"
+    "label.check{display:flex;align-items:flex-start;gap:.55rem;margin:1rem 0;font-weight:400}"
+    "label.check input{width:auto;margin-top:.2rem}"
+    ".saved-item{padding:10px;margin:5px 0;background:#fff3cd;border-radius:4px;display:flex;"
+    "justify-content:space-between;align-items:center;word-break:break-all}.saved-item button{flex-shrink:0}"
+    ".status{padding:10px;margin:10px 0;border-radius:4px;display:none}"
+    ".status.success{background:#d4edda;color:#155724;display:block}"
+    ".status.error{background:#f8d7da;color:#721c24;display:block}"
+    ".status.info{background:#d1ecf1;color:#0c5460;display:block}"
+    ".hidden{display:none}"
+    ".device-info{background:#e7f3ff;padding:10px;border-radius:4px;margin-bottom:20px;font-size:12px;"
+    "color:#004085;word-break:break-all}"
+    ".scanning{color:#6c757d;font-style:italic;font-size:14px;font-weight:normal}"
+    "</style></head><body><div class=\"container\">";
+
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
+static const char s_multi_scan_html[] =
+    "<h2>Select Network</h2>"
+    "<label>Available Networks <span id=\"scan-status\" class=\"scanning\">Scanning...</span></label>"
+    "<select id=\"network-select\" onchange=\"onNetworkSelected()\">"
+    "<option value=\"\">-- Select a network --</option></select>"
+    "<button type=\"button\" onclick=\"refreshNetworks()\" style=\"margin-top:8px\">Refresh Networks</button>"
+    "<div id=\"network-pwd-section\" class=\"hidden\">"
+    "<label>Password</label>"
+    "<div class=\"pwd-wrapper\"><input type=\"password\" id=\"network-password\" placeholder=\"Enter password\" "
+    "autocomplete=\"new-password\">"
+    "<button class=\"pwd-toggle\" type=\"button\" onclick=\"togglePassword('network-password',this)\">show</button>"
+    "</div>"
+    "<button type=\"button\" onclick=\"addSelectedNetwork()\">Add Network</button></div>";
+#endif
+
+static const char s_multi_hidden_html[] =
+    "<h2>Add Hidden Network</h2>"
+    "<label>SSID</label><input type=\"text\" id=\"hidden-ssid\" placeholder=\"Network name\" maxlength=\"32\" "
+    "autocomplete=\"off\">"
+    "<label>Password</label>"
+    "<div class=\"pwd-wrapper\"><input type=\"password\" id=\"hidden-password\" placeholder=\"Leave empty for open\" "
+    "maxlength=\"64\" autocomplete=\"new-password\">"
+    "<button class=\"pwd-toggle\" type=\"button\" onclick=\"togglePassword('hidden-password',this)\">show</button>"
+    "</div>"
+    "<button type=\"button\" onclick=\"addHiddenNetwork()\">Add to List</button>"
+    "<h2>Saved Networks</h2><div id=\"saved-networks\" class=\"network-list\"></div>"
+    "<p class=\"subtitle\" style=\"margin-top:6px\">Re-adding a saved network with a blank password keeps "
+    "its saved password.</p>";
+
+static const char s_multi_tail_html[] =
+    "<button id=\"done-btn\" class=\"success\" type=\"button\" onclick=\"commitAndReboot()\" "
+    "style=\"width:100%;margin:20px 0 0 0;font-size:16px\">Done - Save &amp; Reboot</button>"
+    "</div><script>"
+    "let networksBySsid={};let selectFocused=false;let scanPollInterval=null;"
+    "function $(i){return document.getElementById(i);}"
+    "function showStatus(msg,type){const s=$('status');s.textContent=msg;"
+    "s.className='status '+(type||'success');setTimeout(()=>{s.className='status'},5000);}"
+    "function togglePassword(id,b){const i=$(id);const h=i.type==='password';i.type=h?'text':'password';"
+    "if(b)b.textContent=h?'hide':'show';}"
+    "function post(url,body){return fetch(url,{method:'POST',headers:{'Content-Type':"
+    "'application/x-www-form-urlencoded'},body:body||''}).then(r=>r.text().then(t=>({ok:r.ok,t:t})));}"
+    "function enc(k,v){return k+'='+encodeURIComponent(v);}"
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
+    "$('network-select').addEventListener('focus',()=>selectFocused=true);"
+    "$('network-select').addEventListener('blur',()=>selectFocused=false);"
+    "function applyNetworkList(data){const status=$('scan-status');const sel=$('network-select');"
+    "if(data.scanning){status.textContent='Scanning...';return;}status.textContent='';"
+    "if(!data.networks){return;}const cur=sel.value;networksBySsid={};"
+    "while(sel.options.length>1)sel.remove(1);"
+    "data.networks.forEach(net=>{networksBySsid[net.ssid]=net;"
+    "const signal=net.rssi>-50?'****':(net.rssi>-70?'***':'**');"
+    "const opt=document.createElement('option');opt.value=net.ssid;"
+    "opt.textContent=net.ssid+' '+signal+(net.encrypted?' [locked]':'');sel.appendChild(opt);});"
+    "if(cur&&networksBySsid[cur])sel.value=cur;"
+    "if(data.networks.length===0){status.textContent='No networks \\u2014 tap Refresh';}}"
+    "function pollNetworks(){if(selectFocused)return;fetch('/scan').then(r=>r.json()).then(data=>{"
+    "applyNetworkList(data);"
+    "if(!data.scanning&&scanPollInterval){clearInterval(scanPollInterval);scanPollInterval=null;}"
+    "}).catch(()=>{});}"
+    "function refreshNetworks(){$('scan-status').textContent='Scanning...';"
+    "fetch('/refresh',{method:'POST'}).then(r=>r.json()).then(()=>{"
+    "if(!scanPollInterval){scanPollInterval=setInterval(pollNetworks,1000);}"
+    "setTimeout(pollNetworks,300);}).catch(()=>showStatus('Refresh failed','error'));}"
+    "function onNetworkSelected(){const sel=$('network-select');const sec=$('network-pwd-section');"
+    "if(!sel.value){sec.classList.add('hidden');return;}sec.classList.remove('hidden');"
+    "const net=networksBySsid[sel.value];$('network-password').value='';"
+    "$('network-password').placeholder=(net&&!net.encrypted)?'(open network)':"
+    "(savedSsids[sel.value]?'saved \\u2014 leave blank to keep':'Enter password');}"
+    "function addSelectedNetwork(){const ssid=$('network-select').value;"
+    "const password=$('network-password').value;if(!ssid)return;"
+    "post('/save',enc('ssid',ssid)+'&'+enc('password',password)).then(x=>{"
+    "$('network-password').value='';showStatus(x.t,x.ok?'success':'error');loadSavedNetworks();})"
+    ".catch(()=>showStatus('Save failed','error'));}"
+#endif
+    "let savedSsids={};"
+    "function addHiddenNetwork(){const ssid=$('hidden-ssid').value;"
+    "const password=$('hidden-password').value;if(!ssid)return;"
+    "post('/save',enc('ssid',ssid)+'&'+enc('password',password)).then(x=>{"
+    "showStatus(x.t,x.ok?'success':'error');if(x.ok){$('hidden-ssid').value='';}"
+    "$('hidden-password').value='';loadSavedNetworks();})"
+    ".catch(()=>showStatus('Save failed','error'));}"
+    "function loadSavedNetworks(){fetch('/list').then(r=>r.json()).then(data=>{"
+    "const div=$('saved-networks');div.textContent='';savedSsids={};"
+    "if(!data.length){const p=document.createElement('p');p.textContent='No networks saved yet.';"
+    "div.appendChild(p);return;}"
+    "data.forEach((net,idx)=>{savedSsids[net.ssid]=1;const item=document.createElement('div');"
+    "item.className='saved-item';const sp=document.createElement('span');"
+    "sp.textContent=net.ssid+(net.open?' (open)':'');"
+    "const b=document.createElement('button');b.className='danger';b.type='button';b.textContent='Remove';"
+    "b.onclick=()=>removeNetwork(idx);item.appendChild(sp);item.appendChild(b);div.appendChild(item);});"
+    "}).catch(()=>{});}"
+    "function removeNetwork(idx){post('/remove','index='+idx).then(x=>{"
+    "showStatus(x.t,x.ok?'success':'error');loadSavedNetworks();});}"
+    "function commitAndReboot(){const btn=$('done-btn');btn.disabled=true;btn.textContent='Saving...';"
+    "const f=$('opts');const body=f?new URLSearchParams(new FormData(f)).toString():'';"
+    "post('/done',body).then(x=>{if(!x.ok){showStatus(x.t,'error');btn.disabled=false;"
+    "btn.textContent='Done - Save & Reboot';return;}showStatus(x.t,'info');btn.textContent='Rebooting...';"
+    "}).catch(()=>{showStatus('Failed','error');btn.disabled=false;btn.textContent='Done - Save & Reboot';});}"
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
+    "pollNetworks();scanPollInterval=setInterval(pollNetworks,1000);"
+    "setTimeout(()=>{if(scanPollInterval){clearInterval(scanPollInterval);scanPollInterval=null;}},20000);"
+#endif
+    "loadSavedNetworks();"
+    "</script></body></html>";
+
+static setup_portal_reason_t multi_reason(const portal_runtime_t *rt)
+{
+    return rt->cfg.reason != SETUP_PORTAL_REASON_NONE ? rt->cfg.reason : setup_portal_get_reason();
+}
+
+static esp_err_t send_multi_page(httpd_req_t *req)
+{
+    portal_runtime_t *rt = s_rt;
+    if (!rt) {
+        return ESP_FAIL;
+    }
+    const size_t dyn_sz = 8192;
+    char *page = malloc(dyn_sz);
+    if (!page) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+        return ESP_FAIL;
+    }
+    const char *app = rt->cfg.app_name ? rt->cfg.app_name : "Device";
+    char app_esc[64];
+    setup_portal_html_escape(app_esc, sizeof(app_esc), app);
+    const char *sub = rt->cfg.subtitle ? rt->cfg.subtitle : "Offline Wi-Fi reconfiguration";
+    char sub_esc[160];
+    setup_portal_html_escape(sub_esc, sizeof(sub_esc), sub);
+    char addr_esc[112];
+    if (rt->cfg.device_address && rt->cfg.device_address[0]) {
+        setup_portal_html_escape(addr_esc, sizeof(addr_esc), rt->cfg.device_address);
+    } else {
+        snprintf(addr_esc, sizeof(addr_esc), "(unavailable)");
+    }
+
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Link", "<http://" SETUP_AP_IP "/>; rel=\"captive-portal\"");
+
+    int used = 0;
+    append(page, dyn_sz, &used,
+           "<!DOCTYPE html><html><head><meta charset=\"UTF-8\">"
+           "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+           "<title>%s Setup</title>",
+           app_esc);
+    httpd_resp_send_chunk(req, page, used);
+    httpd_resp_send_chunk(req, s_multi_css, HTTPD_RESP_USE_STRLEN);
+
+    used = 0;
+    append(page, dyn_sz, &used,
+           "<h1>%s Setup</h1><p class=\"subtitle\">%s</p>"
+           "<div class=\"device-info\"><strong>Device Address:</strong> %s</div>",
+           app_esc, sub_esc, addr_esc);
+    switch (multi_reason(rt)) {
+    case SETUP_PORTAL_REASON_LOST_WIFI:
+        append(page, dyn_sz, &used,
+               "<div class=\"status info\" style=\"display:block\">Portal opened: saved Wi-Fi networks not "
+               "visible. Add network(s) and tap Done to reconnect.</div>");
+        break;
+    case SETUP_PORTAL_REASON_REVOKE:
+        append(page, dyn_sz, &used,
+               "<div class=\"status info\" style=\"display:block\">Setup portal opened by request. "
+               "Saved Wi-Fi is kept \xE2\x80\x94 review and tap Done to reconnect and resume normal "
+               "operation.</div>");
+        break;
+    default:
+        append(page, dyn_sz, &used,
+               "<div class=\"status info\" style=\"display:block\">Setup portal held open "
+               "(triple power-cycle). Saved Wi-Fi is kept \xE2\x80\x94 review and tap Done to "
+               "reconnect and resume normal operation.</div>");
+        break;
+    }
+    append(page, dyn_sz, &used, "<div id=\"status\" class=\"status\"></div>");
+    httpd_resp_send_chunk(req, page, used);
+
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
+    httpd_resp_send_chunk(req, s_multi_scan_html, HTTPD_RESP_USE_STRLEN);
+#endif
+    httpd_resp_send_chunk(req, s_multi_hidden_html, HTTPD_RESP_USE_STRLEN);
+
+    used = 0;
+    append(page, dyn_sz, &used, "<form id=\"opts\" onsubmit=\"return false\">");
+    render_fields(rt, page, dyn_sz, &used);
+    append(page, dyn_sz, &used, "</form>");
+    httpd_resp_send_chunk(req, page, used);
+    memset(page, 0, dyn_sz);
+    free(page);
+
+    httpd_resp_send_chunk(req, s_multi_tail_html, HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+/* Read a small urlencoded body. Empty body allowed. Caller frees *out. */
+static esp_err_t read_body(httpd_req_t *req, char **out, size_t max_len)
+{
+    *out = NULL;
+    int len = req->content_len;
+    if (len < 0 || (size_t)len > max_len) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad form");
+        return ESP_FAIL;
+    }
+    char *body = calloc(1, (size_t)len + 1);
+    if (!body) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+        return ESP_FAIL;
+    }
+    int got = 0;
+    while (got < len) {
+        int r = httpd_req_recv(req, body + got, len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            free(body);
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv");
+            return ESP_FAIL;
+        }
+        got += r;
+    }
+    body[got] = '\0';
+    *out = body;
+    return ESP_OK;
+}
+
+static void send_text(httpd_req_t *req, const char *status, const char *text)
+{
+    if (status) {
+        httpd_resp_set_status(req, status);
+    }
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr(req, text);
+}
+
+static int multi_load(portal_runtime_t *rt, setup_portal_wifi_cred_t *list)
+{
+    int n = 0;
+    if (!rt->storage->load_networks ||
+        rt->storage->load_networks(rt->storage->ctx, list, SETUP_PORTAL_MAX_NETWORKS, &n) != ESP_OK) {
+        return 0;
+    }
+    return n;
+}
+
+static esp_err_t post_save_network(httpd_req_t *req)
+{
+    portal_runtime_t *rt = s_rt;
+    if (!rt) {
+        return ESP_FAIL;
+    }
+    char *body = NULL;
+    if (read_body(req, &body, 512) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    char ssid[SETUP_PORTAL_SSID_MAX + 2] = {0};
+    char pass[SETUP_PORTAL_PASSWORD_MAX + 2] = {0};
+    bool has_ssid = setup_portal_form_get(body, "ssid", ssid, sizeof(ssid));
+    (void)setup_portal_form_get(body, "password", pass, sizeof(pass));
+    memset(body, 0, strlen(body));
+    free(body);
+    if (!has_ssid || !ssid[0]) {
+        memset(pass, 0, sizeof(pass));
+        send_text(req, "400 Bad Request", "Missing SSID");
+        return ESP_OK;
+    }
+    if (strlen(ssid) > SETUP_PORTAL_SSID_MAX || strlen(pass) > SETUP_PORTAL_PASSWORD_MAX) {
+        memset(pass, 0, sizeof(pass));
+        send_text(req, "400 Bad Request", "SSID max 32 / password max 64 characters");
+        return ESP_OK;
+    }
+
+    setup_portal_wifi_cred_t list[SETUP_PORTAL_MAX_NETWORKS];
+    memset(list, 0, sizeof(list));
+    int n = multi_load(rt, list);
+    int nn = setup_portal_wifi_list_upsert(list, n, SETUP_PORTAL_MAX_NETWORKS, ssid, pass, pass[0] != '\0');
+    memset(pass, 0, sizeof(pass));
+    esp_err_t err = ESP_FAIL;
+    if (nn >= 0 && rt->storage->save_networks) {
+        err = rt->storage->save_networks(rt->storage->ctx, list, nn);
+    }
+    memset(list, 0, sizeof(list));
+    if (err != ESP_OK) {
+        send_text(req, "500 Internal Server Error",
+                  nn < 0 ? "Failed to add network (list full)" : "Failed to add network");
+        return ESP_OK;
+    }
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Saved %s", ssid); /* text/plain; page uses textContent */
+    send_text(req, NULL, msg);
+    return ESP_OK;
+}
+
+static esp_err_t get_list(httpd_req_t *req)
+{
+    portal_runtime_t *rt = s_rt;
+    if (!rt) {
+        return ESP_FAIL;
+    }
+    setup_portal_wifi_cred_t list[SETUP_PORTAL_MAX_NETWORKS];
+    memset(list, 0, sizeof(list));
+    int n = multi_load(rt, list);
+    char json[SETUP_PORTAL_MAX_NETWORKS * 96 + 8];
+    int used = 0;
+    append(json, sizeof(json), &used, "[");
+    for (int i = 0; i < n; ++i) {
+        char esc[80];
+        setup_portal_json_escape(esc, sizeof(esc), list[i].ssid);
+        append(json, sizeof(json), &used, "%s{\"ssid\":\"%s\",\"open\":%s}", i ? "," : "", esc,
+               list[i].pw_len ? "false" : "true");
+    }
+    append(json, sizeof(json), &used, "]");
+    memset(list, 0, sizeof(list));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+static esp_err_t post_remove_network(httpd_req_t *req)
+{
+    portal_runtime_t *rt = s_rt;
+    if (!rt) {
+        return ESP_FAIL;
+    }
+    char *body = NULL;
+    if (read_body(req, &body, 64) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    char idx_s[8] = {0};
+    bool has = setup_portal_form_get(body, "index", idx_s, sizeof(idx_s));
+    free(body);
+    if (!has || !idx_s[0]) {
+        send_text(req, "400 Bad Request", "Missing index");
+        return ESP_OK;
+    }
+    int idx = atoi(idx_s);
+    setup_portal_wifi_cred_t list[SETUP_PORTAL_MAX_NETWORKS];
+    memset(list, 0, sizeof(list));
+    int n = multi_load(rt, list);
+    int nn = setup_portal_wifi_list_remove(list, n, idx);
+    esp_err_t err = ESP_FAIL;
+    if (nn >= 0 && rt->storage->save_networks) {
+        err = rt->storage->save_networks(rt->storage->ctx, list, nn);
+    }
+    memset(list, 0, sizeof(list));
+    if (err != ESP_OK) {
+        send_text(req, "500 Internal Server Error", "Failed to remove network");
+    } else {
+        send_text(req, NULL, "Network removed");
+    }
+    return ESP_OK;
+}
+
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
+static esp_err_t post_refresh(httpd_req_t *req)
+{
+    portal_runtime_t *rt = s_rt;
+    if (!rt) {
+        return ESP_FAIL;
+    }
+    if (rt->scan_mu && xSemaphoreTake(rt->scan_mu, pdMS_TO_TICKS(500)) == pdTRUE) {
+        rt->scan_ready = false; /* /scan reports scanning:true until the new scan lands */
+        xSemaphoreGive(rt->scan_mu);
+    }
+    rt->scan_request = true;
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr(req, "{\"ok\":true,\"scanning\":true}");
+    return ESP_OK;
+}
+#endif
+
+static void save_fields_from_body(portal_runtime_t *rt, const char *body);
+
+static esp_err_t post_done_multi(httpd_req_t *req)
+{
+    portal_runtime_t *rt = s_rt;
+    if (!rt) {
+        return ESP_FAIL;
+    }
+    char *body = NULL;
+    if (read_body(req, &body, 2048) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    setup_portal_wifi_cred_t list[SETUP_PORTAL_MAX_NETWORKS];
+    int n = multi_load(rt, list);
+    memset(list, 0, sizeof(list));
+    if (n == 0) {
+        free(body);
+        send_text(req, "400 Bad Request", "No networks saved. Add at least one network first.");
+        return ESP_OK;
+    }
+    save_fields_from_body(rt, body);
+    memset(body, 0, strlen(body));
+    free(body);
+
+    (void)setup_portal_clear_stay();
+    send_text(req, NULL,
+              rt->cfg.restart_on_done ? "Saved. Rebooting into normal operation..." : "Saved. Leaving setup...");
+    rt->exit_ok = true;
+    rt->done = true;
+    return ESP_OK;
+}
+#endif /* SETUP_PORTAL_ENABLE_MULTI_NETWORK */
 
 static esp_err_t get_root(httpd_req_t *req)
 {
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    return send_multi_page(req);
+#else
     return send_form(req);
+#endif
 }
 
 static esp_err_t get_captive_probe(httpd_req_t *req)
 {
-    return send_form(req);
+    return get_root(req);
 }
 
 static esp_err_t get_captive_api(httpd_req_t *req)
@@ -496,6 +976,38 @@ static esp_err_t http_404_handler(httpd_req_t *req, httpd_err_code_t err)
     return ESP_OK;
 }
 
+static void save_fields_from_body(portal_runtime_t *rt, const char *body)
+{
+    if (rt->cfg.fields) {
+        for (size_t i = 0; i < rt->cfg.field_count; ++i) {
+            const setup_portal_field_t *f = &rt->cfg.fields[i];
+            if (!f->visible || !f->id) {
+                continue;
+            }
+            if (f->type == SETUP_PORTAL_FIELD_CHECKBOX) {
+                char tmp[8] = {0};
+                bool on = setup_portal_form_get(body, f->id, tmp, sizeof(tmp));
+                if (rt->storage->save_bool) {
+                    (void)rt->storage->save_bool(rt->storage->ctx, f->id, on);
+                }
+            } else if (f->type == SETUP_PORTAL_FIELD_PASSWORD) {
+                char val[SETUP_PORTAL_VALUE_MAX + 1] = {0};
+                bool present = setup_portal_form_get(body, f->id, val, sizeof(val));
+                if (present && val[0] && rt->storage->save_field) {
+                    (void)rt->storage->save_field(rt->storage->ctx, f->id, val);
+                }
+                memset(val, 0, sizeof(val));
+            } else {
+                char val[SETUP_PORTAL_VALUE_MAX + 1] = {0};
+                if (setup_portal_form_get(body, f->id, val, sizeof(val)) && rt->storage->save_field) {
+                    (void)rt->storage->save_field(rt->storage->ctx, f->id, val);
+                }
+            }
+        }
+    }
+}
+
+#if !SETUP_PORTAL_ENABLE_MULTI_NETWORK
 static esp_err_t post_done(httpd_req_t *req)
 {
     portal_runtime_t *rt = s_rt;
@@ -544,33 +1056,7 @@ static esp_err_t post_done(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    if (rt->cfg.fields) {
-        for (size_t i = 0; i < rt->cfg.field_count; ++i) {
-            const setup_portal_field_t *f = &rt->cfg.fields[i];
-            if (!f->visible || !f->id) {
-                continue;
-            }
-            if (f->type == SETUP_PORTAL_FIELD_CHECKBOX) {
-                char tmp[8] = {0};
-                bool on = setup_portal_form_get(body, f->id, tmp, sizeof(tmp));
-                if (rt->storage->save_bool) {
-                    (void)rt->storage->save_bool(rt->storage->ctx, f->id, on);
-                }
-            } else if (f->type == SETUP_PORTAL_FIELD_PASSWORD) {
-                char val[SETUP_PORTAL_VALUE_MAX + 1] = {0};
-                bool present = setup_portal_form_get(body, f->id, val, sizeof(val));
-                if (present && val[0] && rt->storage->save_field) {
-                    (void)rt->storage->save_field(rt->storage->ctx, f->id, val);
-                }
-                memset(val, 0, sizeof(val));
-            } else {
-                char val[SETUP_PORTAL_VALUE_MAX + 1] = {0};
-                if (setup_portal_form_get(body, f->id, val, sizeof(val)) && rt->storage->save_field) {
-                    (void)rt->storage->save_field(rt->storage->ctx, f->id, val);
-                }
-            }
-        }
-    }
+    save_fields_from_body(rt, body);
     free(body);
 
     (void)setup_portal_clear_stay();
@@ -582,6 +1068,7 @@ static esp_err_t post_done(httpd_req_t *req)
                     HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
+#endif /* !SETUP_PORTAL_ENABLE_MULTI_NETWORK */
 
 static void dhcp_set_captiveportal_url(void)
 {
@@ -699,6 +1186,141 @@ static void ap_event_handler(void *arg, esp_event_base_t event_base, int32_t eve
     }
 }
 
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+static bool sta_has_ip(void)
+{
+    wifi_ap_record_t ap_info;
+    if (esp_wifi_sta_get_ap_info(&ap_info) != ESP_OK) {
+        return false;
+    }
+    esp_netif_t *sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    return sta_netif && esp_netif_get_ip_info(sta_netif, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
+/* One network, one attempt. Never logs the password. */
+static bool sta_try_network(const setup_portal_wifi_cred_t *c, uint32_t timeout_ms)
+{
+    wifi_config_t sta = {0};
+    memcpy(sta.sta.ssid, c->ssid, c->ssid_len < sizeof(sta.sta.ssid) ? c->ssid_len : sizeof(sta.sta.ssid));
+    /* 64 chars = raw hex PSK (fills the field, no NUL), as WiFi.begin() accepts. */
+    memcpy(sta.sta.password, c->password,
+           c->pw_len < sizeof(sta.sta.password) ? c->pw_len : sizeof(sta.sta.password));
+    (void)esp_wifi_disconnect();
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sta);
+    memset(&sta, 0, sizeof(sta));
+    if (err != ESP_OK || esp_wifi_connect() != ESP_OK) {
+        return false;
+    }
+    const uint32_t start = now_ms();
+    while (now_ms() - start < timeout_ms) {
+        if (sta_has_ip()) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    (void)esp_wifi_disconnect();
+    return false;
+}
+
+/* Web3E WiFiConnection::setupWifi order: saved order, N cycles. */
+static esp_err_t sta_connect_list(const setup_portal_wifi_cred_t *list, int n, uint32_t per_ms, int cycles,
+                                  int *connected_index)
+{
+    if (n <= 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (cycles < 1) {
+        cycles = 1;
+    }
+    for (int cycle = 0; cycle < cycles; ++cycle) {
+        ESP_LOGI(TAG, "Wi-Fi connection cycle %d of %d", cycle + 1, cycles);
+        for (int i = 0; i < n; ++i) {
+            ESP_LOGI(TAG, "Trying saved network %d of %d", i + 1, n);
+            if (sta_try_network(&list[i], per_ms)) {
+                if (connected_index) {
+                    *connected_index = i;
+                }
+                return ESP_OK;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        if (cycle < cycles - 1) {
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+    }
+    return ESP_ERR_TIMEOUT;
+}
+
+int setup_portal_get_networks(setup_portal_storage_t *storage, setup_portal_wifi_cred_t *out, int max)
+{
+    if (!storage) {
+        storage = setup_portal_storage_nvs_get();
+    }
+    int n = 0;
+    if (!out || max <= 0 || !storage->load_networks ||
+        storage->load_networks(storage->ctx, out, max, &n) != ESP_OK) {
+        return 0;
+    }
+    return n;
+}
+
+esp_err_t setup_portal_set_networks(setup_portal_storage_t *storage, const setup_portal_wifi_cred_t *in,
+                                    int count)
+{
+    if (!storage) {
+        storage = setup_portal_storage_nvs_get();
+    }
+    if (!storage->save_networks) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    return storage->save_networks(storage->ctx, in, count);
+}
+
+esp_err_t setup_portal_connect_saved(setup_portal_storage_t *storage, uint32_t per_network_timeout_ms,
+                                     int cycles)
+{
+    setup_portal_wifi_cred_t *list = calloc(SETUP_PORTAL_MAX_NETWORKS, sizeof(*list));
+    if (!list) {
+        return ESP_ERR_NO_MEM;
+    }
+    int n = setup_portal_get_networks(storage, list, SETUP_PORTAL_MAX_NETWORKS);
+    int idx = -1;
+    esp_err_t err = sta_connect_list(list, n, per_network_timeout_ms ? per_network_timeout_ms : 30000, cycles,
+                                     &idx);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Connected to saved network %d of %d", idx + 1, n);
+    }
+    memset(list, 0, SETUP_PORTAL_MAX_NETWORKS * sizeof(*list));
+    free(list);
+    return err;
+}
+
+static bool try_saved_wifi(portal_runtime_t *rt)
+{
+    setup_portal_wifi_cred_t *list = calloc(SETUP_PORTAL_MAX_NETWORKS, sizeof(*list));
+    if (!list) {
+        return false;
+    }
+    int n = multi_load(rt, list);
+    if (n == 0) {
+        ESP_LOGI(TAG, "Timeout probe: no saved networks");
+        free(list);
+        return false;
+    }
+    ESP_LOGI(TAG, "Timeout probe: trying %d saved network(s) in order", n);
+    bool ok = sta_connect_list(list, n, 15000, 1, NULL) == ESP_OK;
+    memset(list, 0, SETUP_PORTAL_MAX_NETWORKS * sizeof(*list));
+    free(list);
+    if (ok) {
+        ESP_LOGI(TAG, "Timeout probe: got IP");
+        (void)esp_wifi_disconnect();
+    } else {
+        ESP_LOGI(TAG, "Timeout probe: no IP — keeping portal open");
+    }
+    return ok;
+}
+#else
 static bool try_saved_wifi(portal_runtime_t *rt)
 {
     char ssid[33] = {0};
@@ -742,6 +1364,7 @@ static bool try_saved_wifi(portal_runtime_t *rt)
     ESP_LOGI(TAG, "Timeout probe: no IP — keeping portal open");
     return false;
 }
+#endif /* SETUP_PORTAL_ENABLE_MULTI_NETWORK */
 
 static void harden_ap_protocol(void)
 {
@@ -839,7 +1462,17 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
 #if SETUP_PORTAL_ENABLE_WIFI_SCAN
         {.uri = "/scan", .method = HTTP_GET, .handler = get_scan},
 #endif
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+        {.uri = "/done", .method = HTTP_POST, .handler = post_done_multi},
+        {.uri = "/save", .method = HTTP_POST, .handler = post_save_network},
+        {.uri = "/remove", .method = HTTP_POST, .handler = post_remove_network},
+        {.uri = "/list", .method = HTTP_GET, .handler = get_list},
+#if SETUP_PORTAL_ENABLE_WIFI_SCAN
+        {.uri = "/refresh", .method = HTTP_POST, .handler = post_refresh},
+#endif
+#else
         {.uri = "/done", .method = HTTP_POST, .handler = post_done},
+#endif
         {.uri = "/.well-known/captive-portal", .method = HTTP_GET, .handler = get_captive_api},
         {.uri = "/generate_204", .method = HTTP_GET, .handler = get_captive_probe},
         {.uri = "/gen_204", .method = HTTP_GET, .handler = get_captive_probe},
@@ -863,7 +1496,10 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
     harden_ap_protocol();
 
 #if SETUP_PORTAL_ENABLE_WIFI_SCAN
-    (void)xTaskCreate(scan_task, "wifi_scan", 4096, rt, 3, NULL);
+    rt->scan_task_running = true;
+    if (xTaskCreate(scan_task, "wifi_scan", 4096, rt, 3, NULL) != pdPASS) {
+        rt->scan_task_running = false;
+    }
 #endif
 
     while (!rt->done) {
@@ -892,6 +1528,9 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
     bool restart = rt->cfg.restart_on_done && rt->exit_ok;
     s_rt = NULL;
 #if SETUP_PORTAL_ENABLE_WIFI_SCAN
+    for (int i = 0; i < 100 && rt->scan_task_running; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(100)); /* let scan_task observe done (max ~10 s for a blocking scan) */
+    }
     if (rt->scan_mu) {
         vSemaphoreDelete(rt->scan_mu);
     }

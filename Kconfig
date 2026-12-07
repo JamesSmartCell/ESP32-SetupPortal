@@ -46,4 +46,16 @@ menu "ESP32-SetupPortal"
             quick cycles. Revoke via setup_portal_request_next_boot() still
             works when this is disabled. There is no lost-Wi-Fi watchdog.
 
+    config SETUP_PORTAL_ENABLE_MULTI_NETWORK
+        bool "Multi-network Wi-Fi picker (Web3E 1.48 WifiStore format)"
+        default n
+        help
+            Replace the single SSID/password form with the Web3E-style
+            picker: scanned list + Refresh, Add Network, Add Hidden
+            Network, Saved Networks with Remove, and "Done - Save &
+            Reboot". Networks are stored in the Web3E WifiStore byte
+            format (magic "WIFI", version 1, up to 8 length-prefixed
+            records, 00 00 terminator, CRC32). Default off: the
+            single-network page is unchanged.
+
 endmenu

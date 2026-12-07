@@ -19,6 +19,9 @@ typedef enum {
     SETUP_PORTAL_REASON_NONE = 0,
     SETUP_PORTAL_REASON_REVOKE = 1,
     SETUP_PORTAL_REASON_POWER_CYCLE = 2,
+    /* App-supplied (e.g. its own "no saved network visible" logic). Same value
+     * as Web3E PORTAL_REASON_LOST_WIFI; the library has no lost-Wi-Fi watchdog. */
+    SETUP_PORTAL_REASON_LOST_WIFI = 3,
 } setup_portal_reason_t;
 
 typedef enum {

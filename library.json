@@ -1,6 +1,6 @@
 {
   "name": "ESP32-SetupPortal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Light SoftAP captive setup portal for ESP32 projects (Arduino-ESP32 3.x / ESP-IDF 5.x)",
   "keywords": ["esp32", "wifi", "captive-portal", "setup", "softap", "nvs"],
   "authors": [
