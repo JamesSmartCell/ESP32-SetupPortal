@@ -234,6 +234,82 @@ static esp_err_t nvs_save_bool(void *ctx, const char *id, bool value)
     return err;
 }
 
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+static esp_err_t nvs_load_networks(void *ctx, setup_portal_wifi_cred_t *out, int max, int *count)
+{
+    (void)ctx;
+    if (!count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *count = 0;
+    esp_err_t err = ensure_nvs();
+    if (err != ESP_OK) {
+        return err;
+    }
+    nvs_handle_t h;
+    err = nvs_open(s_ns, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint8_t img[SETUP_PORTAL_WIFISTORE_MAX_SIZE];
+    size_t len = sizeof(img);
+    err = nvs_get_blob(h, "wifistore", img, &len);
+    if (err == ESP_OK) {
+        int n = setup_portal_wifistore_decode(img, len, out, max);
+        *count = n > 0 ? n : 0;
+        if (n < 0) {
+            ESP_LOGW(TAG, "wifistore blob invalid (magic/version/CRC) — treating as empty");
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+        /* Migrate single-network keys as a one-entry list. */
+        char ssid[SETUP_PORTAL_SSID_MAX + 1] = {0};
+        char pass[SETUP_PORTAL_PASSWORD_MAX + 1] = {0};
+        if (read_str(h, "ssid", ssid, sizeof(ssid)) == ESP_OK && ssid[0] && max > 0 && out) {
+            (void)read_str(h, "wpass", pass, sizeof(pass));
+            if (setup_portal_wifi_cred_set(&out[0], ssid, pass)) {
+                *count = 1;
+            }
+        }
+        memset(pass, 0, sizeof(pass));
+    }
+    memset(img, 0, sizeof(img));
+    nvs_close(h);
+    return err;
+}
+
+static esp_err_t nvs_save_networks(void *ctx, const setup_portal_wifi_cred_t *in, int count)
+{
+    (void)ctx;
+    uint8_t img[SETUP_PORTAL_WIFISTORE_MAX_SIZE];
+    size_t len = setup_portal_wifistore_encode(in, count, img, sizeof(img));
+    if (len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = ensure_nvs();
+    if (err != ESP_OK) {
+        return err;
+    }
+    nvs_handle_t h;
+    err = nvs_open(s_ns, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, "wifistore", img, len);
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    memset(img, 0, sizeof(img));
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Saved %d Wi-Fi network(s)", count);
+    }
+    return err;
+}
+#endif
+
 static setup_portal_storage_t s_nvs_storage = {
     .ctx = NULL,
     .load_wifi = nvs_load_wifi,
@@ -243,6 +319,10 @@ static setup_portal_storage_t s_nvs_storage = {
     .save_field = nvs_save_field,
     .load_bool = nvs_load_bool,
     .save_bool = nvs_save_bool,
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    .load_networks = nvs_load_networks,
+    .save_networks = nvs_save_networks,
+#endif
 };
 
 setup_portal_storage_t *setup_portal_storage_nvs_get(void)

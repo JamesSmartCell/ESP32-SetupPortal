@@ -1,0 +1,2 @@
+# Web3E 1.48-style multi-network picker (NVS blob "wifistore" in WifiStore format).
+CONFIG_SETUP_PORTAL_ENABLE_MULTI_NETWORK=y

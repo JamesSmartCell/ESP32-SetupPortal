@@ -56,6 +56,9 @@ typedef struct {
     const setup_portal_field_t *fields;
     size_t field_count;
     bool restart_on_done;         /* default true */
+    /* Multi-network page only (SETUP_PORTAL_ENABLE_MULTI_NETWORK); ignored otherwise. */
+    const char *subtitle;         /* NULL = "Offline Wi-Fi reconfiguration" */
+    setup_portal_reason_t reason; /* banner; NONE = use setup_portal_get_reason() */
 } setup_portal_config_t;
 
 /** Fill cfg with library defaults (5 min timeout, default NVS, open AP). */
@@ -86,6 +89,32 @@ const setup_portal_field_t *setup_portal_field_diag_consent(void);
  * Absent when SETUP_PORTAL_ENABLE_MQTT_FIELDS=0.
  */
 void setup_portal_fields_mqtt(setup_portal_field_t out[3], bool visible);
+#endif
+
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+/**
+ * Read the saved multi-network list back (saved order = connect order).
+ * storage NULL = default NVS. Returns count (0..max). Passwords are included
+ * for STA use; never log or render them.
+ */
+int setup_portal_get_networks(setup_portal_storage_t *storage, setup_portal_wifi_cred_t *out, int max);
+
+/** Replace the saved list (e.g. app-side migration / factory reset). */
+esp_err_t setup_portal_set_networks(setup_portal_storage_t *storage, const setup_portal_wifi_cred_t *in,
+                                    int count);
+
+/**
+ * Station connect, Web3E WiFiConnection::setupWifi order: for each of
+ * `cycles` passes, try every saved network in saved order, waiting up to
+ * per_network_timeout_ms for an IP (1 s between networks, 2 s between
+ * cycles). Web3E used 3 cycles x 30000 ms. Unlike Web3E it does not reboot on
+ * failure — the caller decides. Requires esp_netif + Wi-Fi driver initialised
+ * and started in STA or APSTA mode (Arduino: WiFi.mode(WIFI_STA) first).
+ * Returns ESP_OK when connected (left connected), ESP_ERR_NOT_FOUND when no
+ * networks are saved, ESP_ERR_TIMEOUT otherwise.
+ */
+esp_err_t setup_portal_connect_saved(setup_portal_storage_t *storage, uint32_t per_network_timeout_ms,
+                                     int cycles);
 #endif
 
 /**

@@ -22,7 +22,17 @@ public:
 
     void clearBootCountIfStable() { setup_portal_clear_boot_count_if_stable(); }
 
-    esp_err_t run(const setup_portal_config_t &cfg) { return setup_portal_run(&cfg); }
+    /** Address shown in the "Device Address" box (app derives it from its key). */
+    void setDeviceAddress(const char *address) { deviceAddress_ = address; }
+
+    esp_err_t run(const setup_portal_config_t &cfg)
+    {
+        setup_portal_config_t c = cfg;
+        if (!c.device_address) {
+            c.device_address = deviceAddress_;
+        }
+        return setup_portal_run(&c);
+    }
 
     /** Convenience: default config + optional device address + timeout. */
     esp_err_t run(uint32_t timeoutMs = SETUP_PORTAL_DEFAULT_TIMEOUT_MS,
@@ -32,10 +42,28 @@ public:
         setup_portal_config_t cfg;
         setup_portal_config_init(&cfg);
         cfg.timeout_ms = timeoutMs;
-        cfg.device_address = deviceAddress;
+        cfg.device_address = deviceAddress ? deviceAddress : deviceAddress_;
         if (storage) {
             cfg.storage = storage;
         }
         return setup_portal_run(&cfg);
     }
+
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    /** Saved networks in connect order (passwords included — never print them). */
+    int networks(setup_portal_wifi_cred_t *out, int max, setup_portal_storage_t *storage = nullptr) const
+    {
+        return setup_portal_get_networks(storage, out, max);
+    }
+
+    /** Web3E-style ordered connect (3 cycles x 30 s by default). */
+    bool connectSaved(setup_portal_storage_t *storage = nullptr, uint32_t perNetworkTimeoutMs = 30000,
+                      int cycles = 3)
+    {
+        return setup_portal_connect_saved(storage, perNetworkTimeoutMs, cycles) == ESP_OK;
+    }
+#endif
+
+private:
+    const char *deviceAddress_ = nullptr; /* not copied: caller keeps it alive */
 };

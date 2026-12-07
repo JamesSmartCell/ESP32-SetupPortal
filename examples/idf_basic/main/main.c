@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "esp32_setup_portal.h"
 #include "esp_log.h"
@@ -34,10 +35,22 @@ void app_main(void)
     cfg.fields = nfields ? fields : NULL;
     cfg.field_count = nfields;
     cfg.restart_on_done = false; /* demo: return instead of reboot */
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    cfg.subtitle = "Offline Wi-Fi reconfiguration";
+#endif
 
     ESP_LOGI(TAG, "Starting setup portal (scan=%d mqtt=%d diag=%d dhcp114=%d)",
              SETUP_PORTAL_ENABLE_WIFI_SCAN, SETUP_PORTAL_ENABLE_MQTT_FIELDS,
              SETUP_PORTAL_ENABLE_DIAG_CONSENT, SETUP_PORTAL_DHCP_CAPTIVE_URI);
     ESP_ERROR_CHECK(setup_portal_run(&cfg));
     ESP_LOGI(TAG, "Portal finished");
+
+#if SETUP_PORTAL_ENABLE_MULTI_NETWORK
+    setup_portal_wifi_cred_t nets[SETUP_PORTAL_MAX_NETWORKS];
+    int n = setup_portal_get_networks(NULL, nets, SETUP_PORTAL_MAX_NETWORKS);
+    for (int i = 0; i < n; ++i) {
+        ESP_LOGI(TAG, "saved network %d: %s", i + 1, nets[i].ssid); /* SSID only */
+    }
+    memset(nets, 0, sizeof(nets));
+#endif
 }
