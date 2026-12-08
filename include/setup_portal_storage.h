@@ -51,6 +51,14 @@ typedef struct setup_portal_storage {
     esp_err_t (*load_networks)(void *ctx, setup_portal_wifi_cred_t *out, int max, int *count);
     esp_err_t (*save_networks)(void *ctx, const setup_portal_wifi_cred_t *in, int count);
 #endif
+
+    /**
+     * Firmware-supplied option checkboxes, one byte (bit i = option i).
+     * load_options: *bits = stored byte; *valid = false when nothing is stored
+     * yet (caller uses the firmware defaults). Both optional (NULL = unsupported).
+     */
+    esp_err_t (*load_options)(void *ctx, uint8_t *bits, bool *valid);
+    esp_err_t (*save_options)(void *ctx, uint8_t bits);
 } setup_portal_storage_t;
 
 /** Default NVS implementation (namespace "setup_portal"). */
@@ -77,9 +85,11 @@ void setup_portal_storage_nvs_set_namespace(const char *ns);
  * Arduino-only backend for Web3E 1.48 devices (garage door): multi-network
  * list read/written in place at EEPROM bytes 33..827 through the Arduino
  * EEPROM library, exactly as Web3E WifiStore / ProvisioningWifiStore do.
- * Never touches KeyID (0-32) or bytes >= 828. Single-network load_wifi /
+ * Never touches KeyID (0-32) or RpcPairStore (828..1348). Single-network load_wifi /
  * get_wifi_password map to the first saved entry. Custom fields / bools
- * (diag consent, MQTT) are delegated to the NVS backend.
+ * (MQTT) are delegated to the NVS backend. Option checkboxes: one byte at
+ * EEPROM 1349 (after KeyID 0-32, WifiStore 33-827 and Web3E RpcPairStore
+ * 828-1348), valid only when the WifiStore region is valid.
  */
 setup_portal_storage_t *setup_portal_storage_web3e_eeprom_get(void);
 #endif

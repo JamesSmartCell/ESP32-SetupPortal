@@ -9,6 +9,7 @@ idf_component_register(
         "${SETUP_PORTAL_ROOT}/src/setup_portal_timeout.c"
         "${SETUP_PORTAL_ROOT}/src/setup_portal_storage_nvs.c"
         "${SETUP_PORTAL_ROOT}/src/setup_portal_wifistore.c"
+        "${SETUP_PORTAL_ROOT}/src/setup_portal_options.c"
         "${SETUP_PORTAL_ROOT}/src/setup_portal_boot.c"
         "${SETUP_PORTAL_ROOT}/src/setup_portal.c"
         "${SETUP_PORTAL_ROOT}/src/setup_portal_arduino_hooks.c"

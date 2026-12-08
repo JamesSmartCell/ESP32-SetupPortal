@@ -40,17 +40,6 @@
 #  endif
 #endif
 
-/* ---- Diagnostics consent checkbox helper. Default ON. ---- */
-#ifndef SETUP_PORTAL_ENABLE_DIAG_CONSENT
-#  ifdef CONFIG_SETUP_PORTAL_ENABLE_DIAG_CONSENT
-#    define SETUP_PORTAL_ENABLE_DIAG_CONSENT 1
-#  elif defined(CONFIG_SETUP_PORTAL_KCONFIG)
-#    define SETUP_PORTAL_ENABLE_DIAG_CONSENT 0
-#  else
-#    define SETUP_PORTAL_ENABLE_DIAG_CONSENT 1
-#  endif
-#endif
-
 /* ---- SoftAP Wi-Fi network scan list. Default ON. ---- */
 #ifndef SETUP_PORTAL_ENABLE_WIFI_SCAN
 #  ifdef CONFIG_SETUP_PORTAL_ENABLE_WIFI_SCAN

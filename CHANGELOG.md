@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+- **Firmware-supplied option checkboxes** (up to 8): `cfg.options` (array of `setup_portal_option_t {label, default_checked}`) and `cfg.option_count`. Rendered under **Options** on the single- and multi-network pages (form names `opt0`…`opt7`, labels HTML-escaped), saved on Done as **one byte**, bit *i* = option *i*. Bits of options not shown are preserved.
+- `setup_portal_get_options(storage, &bits, &valid)` / `setup_portal_set_options(storage, bits)`; helpers `setup_portal_option_mask()`, `setup_portal_options_default_bits()`, `setup_portal_options_resolve()`, `setup_portal_options_apply()` (`setup_portal_options.h`). C++ wrapper: `options()`, `optionBit()`, `setOptions()`.
+- Storage: new optional `load_options` / `save_options` members. NVS backend: `u8` key `opts` (absent = not stored). Web3E EEPROM backend (Arduino): **EEPROM 1349**, the first byte after Web3E RpcPairStore (828–1348); valid only when the WifiStore region is valid. EEPROM image must be ≥ 1350 bytes (Web3E default 2048).
+- Host test `test/host/test_options.c` (bit layout, validity rule, hidden-bit preservation, WifiStore bytes unchanged).
+
+### Removed (breaking)
+- Built-in diagnostics consent field `setup_portal_field_diag_consent()` (hard-coded Zigbee wording, NVS key `diag`) and its flag `SETUP_PORTAL_ENABLE_DIAG_CONSENT` / `CONFIG_SETUP_PORTAL_ENABLE_DIAG_CONSENT`. Supply the label from the firmware as an option instead (e.g. option 0) and read bit 0 with `setup_portal_get_options()`. `-DSETUP_PORTAL_ENABLE_DIAG_CONSENT=…` left in a build is ignored.
+
 ## 0.2.0
 
 ### Added
