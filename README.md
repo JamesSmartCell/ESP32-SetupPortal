@@ -1,6 +1,6 @@
 # ESP32-SetupPortal
 
-**v0.2.0** — Light SoftAP captive setup portal for ESP32 projects.
+**v0.3.0** — Light SoftAP captive setup portal for ESP32 projects.
 
 One codebase works as:
 
@@ -12,15 +12,15 @@ Under the hood it uses ESP-IDF APIs (`esp_wifi`, `esp_http_server`, `nvs`, `esp_
 ## Features
 
 1. SoftAP + captive portal that scans Wi-Fi networks; pick one and enter a password (inline HTML/CSS, no external assets). DNS hijack + HTTP captive probes are always on; DHCP option 114 is optional.
-2. Optional app-registered fields (text, password, checkbox). Built-ins (compile-time optional):
-   - Diagnostics consent checkbox (ticked by default / opt-out)
+2. Optional app-registered fields (text, password, checkbox). Built-in (compile-time optional):
    - MQTT host / user / password (hide when set at build time)
-3. Optional device address (`0x…`) shown on the page.
-4. Portal idle timeout (default **5 minutes**, configurable; `0` = no timeout for revoke). Timer **pauses** while a station is associated with the SoftAP. On expiry, tries saved Wi-Fi; only if STA **gets an IP** does the portal close. Otherwise it stays open.
-5. Triple power-cycle trigger (3× `POWERON`/`EXT` boots before 10 s uptime clears the counter) plus `setup_portal_request_next_boot()` for revoke. **There is no lost-Wi-Fi watchdog** — the power-cycle / revoke paths are the only automatic portal entry methods.
-6. **Done** button saves and leaves the portal.
-7. **Pluggable storage** with a default NVS backend — garage-door apps use the built-in Web3E WifiStore backend (EEPROM 33–827, see [Multi-network picker](#multi-network-picker-web3e-148-compatible)); Zigbee gateway apps use NVS and must not touch `zb_storage`. Library namespaces are `setup_boot` / `setup_portal`.
-8. Optional **multi-network picker** (`SETUP_PORTAL_ENABLE_MULTI_NETWORK`, default OFF) with the same abilities as the Web3E 1.48 Wi-Fi portal, stored in the exact Web3E WifiStore byte format.
+3. **Firmware-supplied option checkboxes** (up to 8): the firmware passes an array of checkbox labels; the answers are stored as **one byte** (bit *i* = option *i*). See [Option checkboxes](#option-checkboxes-firmware-supplied).
+4. Optional device address (`0x…`) shown on the page.
+5. Portal idle timeout (default **5 minutes**, configurable; `0` = no timeout for revoke). Timer **pauses** while a station is associated with the SoftAP. On expiry, tries saved Wi-Fi; only if STA **gets an IP** does the portal close. Otherwise it stays open.
+6. Triple power-cycle trigger (3× `POWERON`/`EXT` boots before 10 s uptime clears the counter) plus `setup_portal_request_next_boot()` for revoke. **There is no lost-Wi-Fi watchdog** — the power-cycle / revoke paths are the only automatic portal entry methods.
+7. **Done** button saves and leaves the portal.
+8. **Pluggable storage** with a default NVS backend — garage-door apps use the built-in Web3E WifiStore backend (EEPROM 33–827, see [Multi-network picker](#multi-network-picker-web3e-148-compatible)); Zigbee gateway apps use NVS and must not touch `zb_storage`. Library namespaces are `setup_boot` / `setup_portal`.
+9. Optional **multi-network picker** (`SETUP_PORTAL_ENABLE_MULTI_NETWORK`, default OFF) with the same abilities as the Web3E 1.48 Wi-Fi portal, stored in the exact Web3E WifiStore byte format.
 
 ### Security
 
@@ -41,12 +41,11 @@ Source code uses one set of macros from `setup_portal_config.h`. Values come fro
 |-------|---------|---------|---------|
 | `SETUP_PORTAL_DHCP_CAPTIVE_URI` | OFF | `CONFIG_SETUP_PORTAL_DHCP_CAPTIVE_URI` | DHCP option 114 captive URI (RFC 8910). Needs **ESP-IDF ≥ 5.4** (`ESP_NETIF_CAPTIVEPORTAL_URI`); older IDF / Arduino cores compile it out (`#warning`). DNS+HTTP captive stay on. |
 | `SETUP_PORTAL_ENABLE_MQTT_FIELDS` | ON | `CONFIG_SETUP_PORTAL_ENABLE_MQTT_FIELDS` | `setup_portal_fields_mqtt()` |
-| `SETUP_PORTAL_ENABLE_DIAG_CONSENT` | ON | `CONFIG_SETUP_PORTAL_ENABLE_DIAG_CONSENT` | `setup_portal_field_diag_consent()` |
 | `SETUP_PORTAL_ENABLE_WIFI_SCAN` | ON | `CONFIG_SETUP_PORTAL_ENABLE_WIFI_SCAN` | Scan list + `/scan`; manual SSID entry remains |
 | `SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER` | ON | `CONFIG_SETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER` | 3× power-cycle counter (revoke API always available) |
 | `SETUP_PORTAL_ENABLE_MULTI_NETWORK` | **OFF** | `CONFIG_SETUP_PORTAL_ENABLE_MULTI_NETWORK` | Web3E 1.48-style multi-network picker + WifiStore-format storage, `setup_portal_get_networks()`, `setup_portal_connect_saved()`, `setup_portal_storage_web3e_eeprom_get()` (Arduino). OFF = the single-network page is unchanged. |
 
-**Compiled-out API policy:** optional helpers (`setup_portal_field_diag_consent`, `setup_portal_fields_mqtt`, and with multi-network off: `setup_portal_get_networks`, `setup_portal_set_networks`, `setup_portal_connect_saved`, `setup_portal_storage_web3e_eeprom_get`, the `load_networks`/`save_networks` storage members and `setup_portal_wifi_cred_t`) are **absent** when their flag is 0 — using them is a **compile error**. Guard call sites with `#if SETUP_PORTAL_ENABLE_*`. Core APIs (`setup_portal_boot_begin`, `setup_portal_run`, revoke, storage) always remain.
+**Compiled-out API policy:** optional helpers (`setup_portal_fields_mqtt`, and with multi-network off: `setup_portal_get_networks`, `setup_portal_set_networks`, `setup_portal_connect_saved`, `setup_portal_storage_web3e_eeprom_get`, the `load_networks`/`save_networks` storage members and `setup_portal_wifi_cred_t`) are **absent** when their flag is 0 — using them is a **compile error**. Guard call sites with `#if SETUP_PORTAL_ENABLE_*`. Core APIs (`setup_portal_boot_begin`, `setup_portal_run`, revoke, storage) always remain.
 
 ### PlatformIO `build_flags` example
 
@@ -55,7 +54,6 @@ Source code uses one set of macros from `setup_portal_config.h`. Values come fro
 lib_deps = symlink://../..   ; or git URL
 build_flags =
     -DSETUP_PORTAL_ENABLE_MQTT_FIELDS=0
-    -DSETUP_PORTAL_ENABLE_DIAG_CONSENT=1
     -DSETUP_PORTAL_ENABLE_WIFI_SCAN=1
     -DSETUP_PORTAL_ENABLE_POWER_CYCLE_TRIGGER=1
     -DSETUP_PORTAL_DHCP_CAPTIVE_URI=0
@@ -84,9 +82,6 @@ setup_portal_boot_begin();
 if (setup_portal_should_open()) {
     setup_portal_field_t fields[4];
     size_t n = 0;
-#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
-    fields[n++] = *setup_portal_field_diag_consent();
-#endif
 #if SETUP_PORTAL_ENABLE_MQTT_FIELDS
     setup_portal_fields_mqtt(&fields[n], /*visible=*/true);
     n += 3;
@@ -151,14 +146,6 @@ typedef struct setup_portal_storage {
 
 `pass_provided == false` (or empty password field) means **keep the existing password**.
 
-### Consent field example
-
-```c
-#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
-fields[0] = *setup_portal_field_diag_consent(); /* id "diag", default checked */
-/* After Done, read with storage->load_bool(ctx, "diag", &on, true); */
-#endif
-```
 
 ## Multi-network picker (Web3E 1.48 compatible)
 
@@ -174,7 +161,7 @@ Same abilities as the AlphaWallet/Web3E 1.48 portal (`src/portal/CaptivePortal.c
 - Password with **show/hide** toggle, **Add Network**.
 - **Add Hidden Network**: SSID + password (empty = open network), **Add to List**.
 - **Saved Networks** with **Remove** per entry. Entries show the SSID only (plus *(open)*); passwords and their lengths are never sent to the browser. Re-adding a saved SSID with a blank password keeps its saved password (*saved — leave blank to keep*); with a password it updates it.
-- Optional fields (diag consent, MQTT, custom) render under **Options** and are saved on Done.
+- Optional fields (MQTT, custom) and firmware-supplied option checkboxes render under **Options** and are saved on Done.
 - **Done - Save & Reboot**: refuses with *No networks saved…* when the list is empty; otherwise saves the fields, clears the stay flag and exits (restarts when `restart_on_done`).
 
 Endpoints: `GET /` · `GET /scan` · `POST /refresh` · `POST /save` (`ssid`, `password`) · `GET /list` · `POST /remove` (`index`) · `POST /done`. Add / Remove are written to storage immediately (as Web3E did).
@@ -195,7 +182,7 @@ Max **8** networks → reserved size 5 + 8×(1+32+1+64) + 2 + 4 = **795** bytes 
 
 Backends:
 
-- `setup_portal_storage_web3e_eeprom_get()` (**Arduino only**): reads/writes that region in place through the Arduino `EEPROM` library, exactly like Web3E, so a door already provisioned by Web3E 1.48 keeps its networks after reflashing. It calls `EEPROM.begin(SETUP_PORTAL_WEB3E_EEPROM_SIZE)` (default **2048**, must equal Web3E `WEB3E_EEPROM_SIZE`; a smaller size truncates the NVS blob) only if EEPROM isn't already open at ≥ that size. Never writes KeyID (0–32) or bytes ≥ 828. Single-network `load_wifi` maps to the first entry. Fields / checkboxes go to the NVS backend (`setup_portal` namespace).
+- `setup_portal_storage_web3e_eeprom_get()` (**Arduino only**): reads/writes that region in place through the Arduino `EEPROM` library, exactly like Web3E, so a door already provisioned by Web3E 1.48 keeps its networks after reflashing. It calls `EEPROM.begin(SETUP_PORTAL_WEB3E_EEPROM_SIZE)` (default **2048**, must equal Web3E `WEB3E_EEPROM_SIZE`; a smaller size truncates the NVS blob) only if EEPROM isn't already open at ≥ that size. Never writes KeyID (0–32) or Web3E RpcPairStore (828–1348). Single-network `load_wifi` maps to the first entry. Fields / checkboxes go to the NVS backend (`setup_portal` namespace); option checkboxes use the byte at EEPROM 1349 (see below).
 - `setup_portal_storage_nvs_get()`: the same byte image as NVS blob key `wifistore` in the `setup_portal` namespace. If no blob exists yet, legacy single-network keys `ssid`/`wpass` are returned as a one-entry list.
 - Your own: implement `load_networks` / `save_networks` in `setup_portal_storage_t`.
 
@@ -238,6 +225,47 @@ portal.requestNextBoot(SETUP_PORTAL_REASON_LOST_WIFI);
 
 `portal.setDeviceAddress(addr)` is an alternative to `cfg.device_address`. The library does no key handling or crypto (neither did the Web3E portal); it only displays the address string the app passes.
 
+## Option checkboxes (firmware-supplied)
+
+Up to **8** checkboxes whose labels come from the firmware, not the library (different firmwares offer different options, e.g. a diagnostics consent whose wording depends on what that firmware collects). All answers are stored in **one byte**: bit *i* = `options[i]`.
+
+```c
+static const setup_portal_option_t options[] = {
+    /* label (HTML-escaped on the page)                                         default ticked */
+    {"Send anonymous diagnostics (Wi-Fi connection and crash reports) to help improve this firmware", true},
+    {"Another option", false},
+};
+cfg.options = options;
+cfg.option_count = sizeof(options) / sizeof(options[0]);
+```
+
+- Rendered under **Options** on both the single-network and the multi-network page (form names `opt0`…`opt7`), and saved on **Done**. More than 8 entries: the extras are ignored (logged).
+- Reading the result (any time, also outside a portal session):
+
+```c
+uint8_t bits = 0;
+bool valid = false;
+setup_portal_get_options(storage, &bits, &valid);   /* storage NULL = default NVS */
+bits = setup_portal_options_resolve(options, 2, bits, valid); /* defaults if nothing stored */
+bool send_diag = (bits & setup_portal_option_mask(0)) != 0;
+```
+
+  Arduino wrapper: `portal.options(&bits, &valid, storage)`, `portal.optionBit(i, defaultChecked, storage)`, `portal.setOptions(bits, storage)`.
+- Bits of options a build does not show (index ≥ `option_count`) keep their stored value when Done is pressed.
+
+### Where the byte is stored
+
+| Backend | Location | "Nothing stored yet" (`valid = false`) |
+|---------|----------|----------------------------------------|
+| Web3E EEPROM (Arduino, multi-network) | **EEPROM 1349** — one byte after KeyID 0–32, WifiStore 33–827 and Web3E RpcPairStore 828–1348 (521 bytes reserved) | WifiStore region (33–827) invalid |
+| NVS (default) | `u8` key `opts` in the storage namespace (`setup_portal`) | key `opts` absent |
+
+**Why 1349 and not 828:** 828 is the first byte of Web3E `RpcPairStore` (cached signed public RPC pair: timestamp, chainId, URLs), which the garage door uses. The options byte sits at the first byte after that reserved region. The EEPROM image must be at least **1350** bytes (Web3E `WEB3E_EEPROM_SIZE` default 2048; the backend refuses to use a smaller open image).
+
+**Validity rule (EEPROM):** a fresh Arduino EEPROM image is filled with **0xFF** (Arduino-ESP32 2.0.17 and 3.x), and 0xFF is also a legitimate value (all 8 options ticked). The byte therefore counts as stored only when the WifiStore region is valid — the portal writes both on Done. Consequence: a device upgraded from a build without options, whose WifiStore is valid, reads 0xFF = every option ticked. That matches a default-ticked diagnostics consent; if a device stored an *unticked* consent elsewhere (e.g. the old NVS key `diag`), the app must migrate it (the garage door does, see its README).
+
+The WifiStore bytes themselves are unchanged: the options byte is outside 33–827, so Web3E 1.48 still reads and writes the list byte-for-byte. Host test: `test/host/test_options.c`.
+
 ## ESP-IDF integration
 
 ```yaml
@@ -245,7 +273,7 @@ portal.requestNextBoot(SETUP_PORTAL_REASON_LOST_WIFI);
 dependencies:
   ESP32-SetupPortal:
     git: https://github.com/JamesSmartCell/ESP32-SetupPortal.git
-    version: "0.2.0"
+    version: "0.3.0"
 ```
 
 Or copy/symlink this repo under `components/` / set `EXTRA_COMPONENT_DIRS`.
@@ -262,7 +290,7 @@ idf.py build
 
 ```ini
 lib_deps =
-    https://github.com/JamesSmartCell/ESP32-SetupPortal.git#v0.2.0
+    https://github.com/JamesSmartCell/ESP32-SetupPortal.git#v0.3.0
 ```
 
 Example: `examples/arduino_basic` (**esp32dev**, Arduino-ESP32 3.x):
@@ -276,7 +304,7 @@ pio run -e esp32dev_multi
 
 ## Host unit tests
 
-Pure logic (HTML escape, power-cycle counter, timeout state machine, WifiStore codec):
+Pure logic (HTML escape, power-cycle counter, timeout state machine, WifiStore codec, option-checkbox bits):
 
 ```bash
 make -C test/host test

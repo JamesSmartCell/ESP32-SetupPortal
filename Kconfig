@@ -25,12 +25,6 @@ menu "ESP32-SetupPortal"
             Compile setup_portal_fields_mqtt() (host/user/password).
             Disable to shrink flash when MQTT is unused or baked in at build.
 
-    config SETUP_PORTAL_ENABLE_DIAG_CONSENT
-        bool "Built-in diagnostics consent checkbox helper"
-        default y
-        help
-            Compile setup_portal_field_diag_consent().
-
     config SETUP_PORTAL_ENABLE_WIFI_SCAN
         bool "SoftAP Wi-Fi network scan list"
         default y

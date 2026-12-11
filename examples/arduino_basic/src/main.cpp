@@ -21,11 +21,8 @@ void setup()
         portal.requestNextBoot(SETUP_PORTAL_REASON_REVOKE);
     }
 
-    setup_portal_field_t fields[4];
+    setup_portal_field_t fields[3];
     size_t nfields = 0;
-#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
-    fields[nfields++] = *setup_portal_field_diag_consent();
-#endif
 #if SETUP_PORTAL_ENABLE_MQTT_FIELDS
     setup_portal_fields_mqtt(&fields[nfields], true);
     nfields += 3;
@@ -38,6 +35,14 @@ void setup()
     cfg.timeout_ms = SETUP_PORTAL_DEFAULT_TIMEOUT_MS;
     cfg.fields = nfields ? fields : NULL;
     cfg.field_count = nfields;
+
+    /* Firmware-supplied option checkboxes: bit i of one stored byte = options[i]. */
+    static const setup_portal_option_t options[] = {
+        {"Send anonymous diagnostics (connection and crash reports) to help improve this firmware", true},
+        {"Example option 2 (unticked by default)", false},
+    };
+    cfg.options = options;
+    cfg.option_count = sizeof(options) / sizeof(options[0]);
     cfg.restart_on_done = false;
 #if SETUP_PORTAL_ENABLE_MULTI_NETWORK
     /* Web3E WifiStore-compatible backend: EEPROM 33..827 (KeyID 0-32 untouched).
@@ -46,12 +51,16 @@ void setup()
     cfg.subtitle = "Offline Wi-Fi reconfiguration (KeyID preserved)";
 #endif
 
-    Serial.printf("starting portal (scan=%d mqtt=%d diag=%d dhcp114=%d multi=%d)\n",
-                  SETUP_PORTAL_ENABLE_WIFI_SCAN, SETUP_PORTAL_ENABLE_MQTT_FIELDS,
-                  SETUP_PORTAL_ENABLE_DIAG_CONSENT, SETUP_PORTAL_DHCP_CAPTIVE_URI,
+    Serial.printf("starting portal (scan=%d mqtt=%d dhcp114=%d multi=%d)\n", SETUP_PORTAL_ENABLE_WIFI_SCAN,
+                  SETUP_PORTAL_ENABLE_MQTT_FIELDS, SETUP_PORTAL_DHCP_CAPTIVE_URI,
                   SETUP_PORTAL_ENABLE_MULTI_NETWORK);
     portal.run(cfg);
     Serial.println("portal finished");
+
+    uint8_t bits = 0;
+    bool valid = false;
+    (void)portal.options(&bits, &valid, cfg.storage);
+    Serial.printf("options byte=0x%02X stored=%d\n", bits, valid ? 1 : 0);
 
 #if SETUP_PORTAL_ENABLE_MULTI_NETWORK
     /* Read the list back (SSIDs only — never print passwords). */

@@ -1,6 +1,6 @@
 ## ESP-IDF component manifest (ESP Component Registry / local components)
 name: ESP32-SetupPortal
-version: "0.2.0"
+version: "0.3.0"
 description: Light SoftAP captive setup portal for ESP32 / ESP32-C6 (ESP-IDF 5.x)
 url: https://github.com/JamesSmartCell/ESP32-SetupPortal
 license: MIT

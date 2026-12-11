@@ -85,3 +85,10 @@ arduino_size.txt
 size_report.txt
 
 test/host/test_wifistore
+
+# Host test binaries
+test/host/test_options
+# Local IDF example builds with -B build_<name> / -D SDKCONFIG=sdkconfig_<name>
+examples/**/build_*/
+examples/**/sdkconfig_*
+!examples/**/sdkconfig.defaults*

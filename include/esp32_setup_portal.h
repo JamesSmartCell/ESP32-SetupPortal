@@ -7,7 +7,7 @@
  * same sources build as an IDF component and as a PlatformIO Arduino library.
  *
  * Feature flags: see setup_portal_config.h (Kconfig CONFIG_SETUP_PORTAL_* or -D).
- * Optional helpers (MQTT / diag consent) are compiled out when their flag is off —
+ * Optional helpers (MQTT) are compiled out when their flag is off —
  * calling them is a compile error. There is no lost-Wi-Fi watchdog.
  */
 
@@ -18,6 +18,7 @@
 #include "esp_err.h"
 #include "setup_portal_boot_logic.h"
 #include "setup_portal_config.h"
+#include "setup_portal_options.h"
 #include "setup_portal_storage.h"
 
 #ifdef __cplusplus
@@ -59,6 +60,13 @@ typedef struct {
     /* Multi-network page only (SETUP_PORTAL_ENABLE_MULTI_NETWORK); ignored otherwise. */
     const char *subtitle;         /* NULL = "Offline Wi-Fi reconfiguration" */
     setup_portal_reason_t reason; /* banner; NONE = use setup_portal_get_reason() */
+    /**
+     * Firmware-supplied option checkboxes (max SETUP_PORTAL_MAX_OPTIONS = 8),
+     * rendered under "Options" on both the single- and multi-network pages and
+     * saved as one byte on Done (bit i = options[i]). NULL / 0 = no options.
+     */
+    const setup_portal_option_t *options;
+    size_t option_count;
 } setup_portal_config_t;
 
 /** Fill cfg with library defaults (5 min timeout, default NVS, open AP). */
@@ -73,14 +81,6 @@ esp_err_t setup_portal_request_next_boot(setup_portal_reason_t reason);
 esp_err_t setup_portal_clear_stay(void);
 void setup_portal_clear_boot_count_if_stable(void);
 uint8_t setup_portal_get_boot_count(void);
-
-#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
-/**
- * Built-in diagnostics consent field (opt-out / ticked by default).
- * Absent (compile error if called) when SETUP_PORTAL_ENABLE_DIAG_CONSENT=0.
- */
-const setup_portal_field_t *setup_portal_field_diag_consent(void);
-#endif
 
 #if SETUP_PORTAL_ENABLE_MQTT_FIELDS
 /**
@@ -126,6 +126,18 @@ esp_err_t setup_portal_connect_saved(setup_portal_storage_t *storage, uint32_t p
  * Blocking. Returns ESP_OK when the portal session should end.
  */
 esp_err_t setup_portal_run(const setup_portal_config_t *cfg);
+
+/**
+ * Option checkboxes (see setup_portal_options.h). storage NULL = default NVS.
+ *
+ * get_options: *bits = stored byte (bit i = option i), *valid = false when
+ * nothing has been stored yet (Web3E EEPROM backend: WifiStore region invalid;
+ * NVS backend: key "opts" absent). Apply firmware defaults when !*valid, e.g.
+ * setup_portal_options_resolve(options, count, bits, valid).
+ * set_options: store the byte (app-side migration / factory reset).
+ */
+esp_err_t setup_portal_get_options(setup_portal_storage_t *storage, uint8_t *bits, bool *valid);
+esp_err_t setup_portal_set_options(setup_portal_storage_t *storage, uint8_t bits);
 
 #ifdef __cplusplus
 }

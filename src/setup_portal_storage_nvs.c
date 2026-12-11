@@ -310,6 +310,65 @@ static esp_err_t nvs_save_networks(void *ctx, const setup_portal_wifi_cred_t *in
 }
 #endif
 
+#define NVS_KEY_OPTIONS "opts"
+
+static esp_err_t nvs_load_options(void *ctx, uint8_t *bits, bool *valid)
+{
+    (void)ctx;
+    if (bits) {
+        *bits = 0;
+    }
+    if (valid) {
+        *valid = false;
+    }
+    esp_err_t err = ensure_nvs();
+    if (err != ESP_OK) {
+        return err;
+    }
+    nvs_handle_t h;
+    err = nvs_open(s_ns, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK; /* namespace absent: nothing stored */
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint8_t v = 0;
+    err = nvs_get_u8(h, NVS_KEY_OPTIONS, &v);
+    if (err == ESP_OK) {
+        if (bits) {
+            *bits = v;
+        }
+        if (valid) {
+            *valid = true;
+        }
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    nvs_close(h);
+    return err;
+}
+
+static esp_err_t nvs_save_options(void *ctx, uint8_t bits)
+{
+    (void)ctx;
+    esp_err_t err = ensure_nvs();
+    if (err != ESP_OK) {
+        return err;
+    }
+    nvs_handle_t h;
+    err = nvs_open(s_ns, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_u8(h, NVS_KEY_OPTIONS, bits);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
 static setup_portal_storage_t s_nvs_storage = {
     .ctx = NULL,
     .load_wifi = nvs_load_wifi,
@@ -323,6 +382,8 @@ static setup_portal_storage_t s_nvs_storage = {
     .load_networks = nvs_load_networks,
     .save_networks = nvs_save_networks,
 #endif
+    .load_options = nvs_load_options,
+    .save_options = nvs_save_options,
 };
 
 setup_portal_storage_t *setup_portal_storage_nvs_get(void)

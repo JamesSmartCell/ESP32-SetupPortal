@@ -64,6 +64,31 @@ public:
     }
 #endif
 
+    /**
+     * Stored option byte (bit i = option i). Returns true when a stored byte
+     * exists (*valid); false = nothing stored yet, use the firmware defaults.
+     */
+    bool options(uint8_t *bits, bool *valid, setup_portal_storage_t *storage = nullptr) const
+    {
+        return setup_portal_get_options(storage, bits, valid) == ESP_OK && valid && *valid;
+    }
+
+    /** Effective state of option i: stored bit, or defaultChecked when nothing stored. */
+    bool optionBit(unsigned i, bool defaultChecked = false, setup_portal_storage_t *storage = nullptr) const
+    {
+        uint8_t bits = 0;
+        bool valid = false;
+        if (setup_portal_get_options(storage, &bits, &valid) != ESP_OK || !valid) {
+            return defaultChecked;
+        }
+        return (bits & setup_portal_option_mask(i)) != 0;
+    }
+
+    bool setOptions(uint8_t bits, setup_portal_storage_t *storage = nullptr)
+    {
+        return setup_portal_set_options(storage, bits) == ESP_OK;
+    }
+
 private:
     const char *deviceAddress_ = nullptr; /* not copied: caller keeps it alive */
 };

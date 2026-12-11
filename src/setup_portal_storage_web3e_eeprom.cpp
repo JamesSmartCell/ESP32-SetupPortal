@@ -6,10 +6,16 @@
  * the ESP-IDF CMake SRCS. Unused -> dropped by --gc-sections.
  *
  * Region: EEPROM bytes 33..827 (SETUP_PORTAL_WIFISTORE_EEPROM_OFFSET +
- * SETUP_PORTAL_WIFISTORE_MAX_SIZE). KeyID bytes 0-32 and RpcPairStore 828+
- * are never written.
+ * SETUP_PORTAL_WIFISTORE_MAX_SIZE). KeyID bytes 0-32 and RpcPairStore
+ * 828..1348 are never written.
+ *
+ * Option checkboxes: one byte at EEPROM SETUP_PORTAL_OPTIONS_EEPROM_OFFSET
+ * (1349), the first byte after Web3E RpcPairStore's reserved region. It is
+ * valid only when the WifiStore region is valid (both are written by the
+ * portal's Done). A fresh Arduino EEPROM image is 0xFF-filled.
  */
 #include "setup_portal_storage.h"
+#include "setup_portal_options.h"
 
 #if SETUP_PORTAL_ENABLE_MULTI_NETWORK && (defined(ARDUINO) || defined(ARDUINO_ARCH_ESP32))
 
@@ -25,6 +31,9 @@ static const char *TAG = "setup_web3e";
 
 static_assert(SETUP_PORTAL_WEB3E_EEPROM_SIZE >= REGION_OFF + REGION_SIZE,
               "SETUP_PORTAL_WEB3E_EEPROM_SIZE too small for the WifiStore region");
+static_assert(SETUP_PORTAL_OPTIONS_EEPROM_OFFSET == 1349, "options byte must follow RpcPairStore (828..1348)");
+static_assert(SETUP_PORTAL_WEB3E_EEPROM_SIZE > SETUP_PORTAL_OPTIONS_EEPROM_OFFSET,
+              "SETUP_PORTAL_WEB3E_EEPROM_SIZE too small for the options byte at 1349");
 
 static bool eeprom_ready(void)
 {
@@ -38,7 +47,7 @@ static bool eeprom_ready(void)
         ESP_LOGE(TAG, "EEPROM.begin(%u) failed", (unsigned)SETUP_PORTAL_WEB3E_EEPROM_SIZE);
         return false;
     }
-    return EEPROM.length() >= REGION_OFF + REGION_SIZE;
+    return EEPROM.length() > SETUP_PORTAL_OPTIONS_EEPROM_OFFSET;
 }
 
 static esp_err_t ee_load_networks(void *ctx, setup_portal_wifi_cred_t *out, int max, int *count)
@@ -168,6 +177,58 @@ static esp_err_t ee_save_wifi(void *ctx, const char *ssid, const char *password,
     return err;
 }
 
+static bool ee_wifistore_valid(void)
+{
+    uint8_t img[REGION_SIZE];
+    for (size_t i = 0; i < REGION_SIZE; ++i) {
+        img[i] = EEPROM.read((int)(REGION_OFF + i));
+    }
+    int n = setup_portal_wifistore_decode(img, sizeof(img), nullptr, 0);
+    memset(img, 0, sizeof(img));
+    return n >= 0;
+}
+
+static esp_err_t ee_load_options(void *ctx, uint8_t *bits, bool *valid)
+{
+    (void)ctx;
+    if (bits) {
+        *bits = 0;
+    }
+    if (valid) {
+        *valid = false;
+    }
+    if (!eeprom_ready()) {
+        return ESP_FAIL;
+    }
+    if (!ee_wifistore_valid()) {
+        return ESP_OK; /* WifiStore invalid -> options not stored -> defaults */
+    }
+    if (bits) {
+        *bits = EEPROM.read(SETUP_PORTAL_OPTIONS_EEPROM_OFFSET);
+    }
+    if (valid) {
+        *valid = true;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t ee_save_options(void *ctx, uint8_t bits)
+{
+    (void)ctx;
+    if (!eeprom_ready()) {
+        return ESP_FAIL;
+    }
+    if (EEPROM.read(SETUP_PORTAL_OPTIONS_EEPROM_OFFSET) == bits) {
+        return ESP_OK;
+    }
+    EEPROM.write(SETUP_PORTAL_OPTIONS_EEPROM_OFFSET, bits);
+    if (!EEPROM.commit()) {
+        ESP_LOGE(TAG, "EEPROM commit failed (options)");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t ee_load_field(void *ctx, const char *id, char *value, size_t value_len, bool *has_value)
 {
     (void)ctx;
@@ -207,6 +268,8 @@ static setup_portal_storage_t s_web3e_storage = {
     ee_save_bool,
     ee_load_networks,
     ee_save_networks,
+    ee_load_options,
+    ee_save_options,
 };
 
 extern "C" setup_portal_storage_t *setup_portal_storage_web3e_eeprom_get(void)

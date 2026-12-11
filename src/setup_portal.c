@@ -67,23 +67,6 @@ typedef struct {
 
 static portal_runtime_t *s_rt;
 
-#if SETUP_PORTAL_ENABLE_DIAG_CONSENT
-static const setup_portal_field_t s_diag_field = {
-    .id = "diag",
-    .label = "Send anonymous diagnostics - used for finding hidden ZigBee settings on "
-             "devices and crash/error reporting",
-    .type = SETUP_PORTAL_FIELD_CHECKBOX,
-    .visible = true,
-    .default_checked = true,
-    .placeholder = NULL,
-};
-
-const setup_portal_field_t *setup_portal_field_diag_consent(void)
-{
-    return &s_diag_field;
-}
-#endif
-
 #if SETUP_PORTAL_ENABLE_MQTT_FIELDS
 void setup_portal_fields_mqtt(setup_portal_field_t out[3], bool visible)
 {
@@ -316,16 +299,76 @@ static int append(char *buf, size_t buf_sz, int *used, const char *fmt, ...)
     return n;
 }
 
-static void render_fields(portal_runtime_t *rt, char *page, size_t buf_sz, int *used)
+static void save_fields_from_body(portal_runtime_t *rt, const char *body);
+static void save_options_from_body(portal_runtime_t *rt, const char *body);
+
+/* ---- Firmware-supplied option checkboxes (one stored byte, bit i = option i) ---- */
+
+static size_t option_count(const portal_runtime_t *rt)
 {
-    if (rt->cfg.fields && rt->cfg.field_count) {
-        bool any = false;
+    if (!rt->cfg.options) {
+        return 0;
+    }
+    return rt->cfg.option_count > SETUP_PORTAL_MAX_OPTIONS ? SETUP_PORTAL_MAX_OPTIONS : rt->cfg.option_count;
+}
+
+static void option_form_name(unsigned i, char *out, size_t out_sz)
+{
+    snprintf(out, out_sz, "opt%u", i);
+}
+
+static void load_stored_options(portal_runtime_t *rt, uint8_t *bits, bool *valid)
+{
+    *bits = 0;
+    *valid = false;
+    if (rt->storage->load_options) {
+        (void)rt->storage->load_options(rt->storage->ctx, bits, valid);
+    }
+}
+
+static bool fields_visible(const portal_runtime_t *rt)
+{
+    if (rt->cfg.fields) {
         for (size_t i = 0; i < rt->cfg.field_count; ++i) {
             if (rt->cfg.fields[i].visible && rt->cfg.fields[i].id) {
-                any = true;
-                break;
+                return true;
             }
         }
+    }
+    return false;
+}
+
+static void render_options(portal_runtime_t *rt, char *page, size_t buf_sz, int *used, bool heading_done)
+{
+    size_t n = option_count(rt);
+    if (n == 0) {
+        return;
+    }
+    if (!heading_done) {
+        append(page, buf_sz, used, "<h2>Options</h2>");
+    }
+    uint8_t stored = 0;
+    bool valid = false;
+    load_stored_options(rt, &stored, &valid);
+    uint8_t bits = setup_portal_options_resolve(rt->cfg.options, n, stored, valid);
+    for (size_t i = 0; i < n; ++i) {
+        char name[8];
+        char label_esc[SETUP_PORTAL_FIELD_LABEL_MAX * 6 + 1];
+        option_form_name((unsigned)i, name, sizeof(name));
+        setup_portal_html_escape(label_esc, sizeof(label_esc),
+                                 rt->cfg.options[i].label ? rt->cfg.options[i].label : "");
+        bool checked = (bits & setup_portal_option_mask((unsigned)i)) != 0;
+        append(page, buf_sz, used,
+               "<label class=check><input type=checkbox name=\"%s\" value=1%s>"
+               "<span>%s</span></label>",
+               name, checked ? " checked" : "", label_esc);
+    }
+}
+
+static void render_fields(portal_runtime_t *rt, char *page, size_t buf_sz, int *used)
+{
+    bool any = fields_visible(rt);
+    if (rt->cfg.fields && rt->cfg.field_count) {
         if (any) {
             append(page, buf_sz, used, "<h2>Options</h2>");
         }
@@ -377,6 +420,7 @@ static void render_fields(portal_runtime_t *rt, char *page, size_t buf_sz, int *
             }
         }
     }
+    render_options(rt, page, buf_sz, used, any);
 }
 
 #if !SETUP_PORTAL_ENABLE_MULTI_NETWORK
@@ -910,8 +954,6 @@ static esp_err_t post_refresh(httpd_req_t *req)
 }
 #endif
 
-static void save_fields_from_body(portal_runtime_t *rt, const char *body);
-
 static esp_err_t post_done_multi(httpd_req_t *req)
 {
     portal_runtime_t *rt = s_rt;
@@ -1004,6 +1046,30 @@ static void save_fields_from_body(portal_runtime_t *rt, const char *body)
                 }
             }
         }
+    }
+    save_options_from_body(rt, body);
+}
+
+static void save_options_from_body(portal_runtime_t *rt, const char *body)
+{
+    size_t n = option_count(rt);
+    if (n == 0 || !rt->storage->save_options) {
+        return;
+    }
+    bool checked[SETUP_PORTAL_MAX_OPTIONS] = {false};
+    for (size_t i = 0; i < n; ++i) {
+        char name[8];
+        char tmp[8] = {0};
+        option_form_name((unsigned)i, name, sizeof(name));
+        checked[i] = setup_portal_form_get(body, name, tmp, sizeof(tmp)); /* absent = unticked */
+    }
+    uint8_t stored = 0;
+    bool valid = false;
+    load_stored_options(rt, &stored, &valid);
+    uint8_t bits = setup_portal_options_apply(rt->cfg.options, n, stored, valid, checked);
+    esp_err_t err = rt->storage->save_options(rt->storage->ctx, bits);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Saving option checkboxes failed: %s", esp_err_to_name(err));
     }
 }
 
@@ -1374,6 +1440,45 @@ static void harden_ap_protocol(void)
     (void)esp_wifi_set_max_tx_power(40);
 }
 
+esp_err_t setup_portal_get_options(setup_portal_storage_t *storage, uint8_t *bits, bool *valid)
+{
+    if (!storage) {
+        storage = setup_portal_storage_nvs_get();
+    }
+    if (bits) {
+        *bits = 0;
+    }
+    if (valid) {
+        *valid = false;
+    }
+    if (!storage->load_options) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    uint8_t b = 0;
+    bool v = false;
+    esp_err_t err = storage->load_options(storage->ctx, &b, &v);
+    if (err == ESP_OK) {
+        if (bits) {
+            *bits = b;
+        }
+        if (valid) {
+            *valid = v;
+        }
+    }
+    return err;
+}
+
+esp_err_t setup_portal_set_options(setup_portal_storage_t *storage, uint8_t bits)
+{
+    if (!storage) {
+        storage = setup_portal_storage_nvs_get();
+    }
+    if (!storage->save_options) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    return storage->save_options(storage->ctx, bits);
+}
+
 esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
 {
     if (!cfg_in) {
@@ -1389,6 +1494,10 @@ esp_err_t setup_portal_run(const setup_portal_config_t *cfg_in)
         rt->cfg.storage = setup_portal_storage_nvs_get();
     }
     rt->storage = rt->cfg.storage;
+    if (rt->cfg.options && rt->cfg.option_count > SETUP_PORTAL_MAX_OPTIONS) {
+        ESP_LOGW(TAG, "option_count=%u > %u — extra option checkboxes ignored", (unsigned)rt->cfg.option_count,
+                 (unsigned)SETUP_PORTAL_MAX_OPTIONS);
+    }
     if (!rt->cfg.ap_ssid_prefix) {
         rt->cfg.ap_ssid_prefix = SETUP_PORTAL_DEFAULT_AP_PREFIX;
     }
